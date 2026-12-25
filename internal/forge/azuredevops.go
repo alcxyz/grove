@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,7 +34,33 @@ func NewAzureDevOpsProvider(cfg ProviderConfig) (*AzureDevOpsProvider, error) {
 	}, nil
 }
 
+// azurePRPageSize is the number of pull requests requested per CLI call.
+const azurePRPageSize = 100
+
 func (a *AzureDevOpsProvider) ListPRs(repoFullName string) ([]model.PR, error) {
+	var prs []model.PR
+	seen := map[int]bool{}
+	for skip := 0; ; skip += azurePRPageSize {
+		page, err := a.listPRPage(repoFullName, skip)
+		if err != nil {
+			return nil, err
+		}
+		added := false
+		for _, pr := range page {
+			// A PR opened between calls shifts earlier ones onto this page.
+			if !seen[pr.Number] {
+				seen[pr.Number] = true
+				prs = append(prs, pr)
+				added = true
+			}
+		}
+		if len(page) < azurePRPageSize || !added {
+			return prs, nil
+		}
+	}
+}
+
+func (a *AzureDevOpsProvider) listPRPage(repoFullName string, skip int) ([]model.PR, error) {
 	owner, repo := splitRepoFullName(repoFullName)
 	data, err := a.azJSON(
 		"repos", "pr", "list",
@@ -41,7 +68,8 @@ func (a *AzureDevOpsProvider) ListPRs(repoFullName string) ([]model.PR, error) {
 		"--project", a.project,
 		"--repository", repo,
 		"--status", "active",
-		"--top", "100",
+		"--top", strconv.Itoa(azurePRPageSize),
+		"--skip", strconv.Itoa(skip),
 		"--include-links",
 	)
 	if err != nil {

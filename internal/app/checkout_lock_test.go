@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -359,5 +360,28 @@ func waitFor(t *testing.T, what string, done func() bool) {
 		if time.Now().After(end) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
+	}
+}
+
+// Lazygit would open the repo around a checkout that has lost its own.
+func TestLazygitNeedsAUsableCheckout(t *testing.T) {
+	m := lockTestModel(t)
+	path := m.repos[0].Path
+	if out, err := exec.Command("git", "init", "-q", filepath.Dir(path)).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.RemoveAll(filepath.Join(path, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := m.openLazygit(path)
+	if cmd == nil {
+		t.Fatalf("no command, status %q", m.statusMsg)
+	}
+	msg, ok := cmd().(checkoutDoneMsg)
+	if !ok {
+		t.Fatal("lazygit was started")
+	}
+	if text := fmt.Sprint(msg.result); !strings.Contains(text, "not a git repository") {
+		t.Errorf("result = %q, want the error of git", text)
 	}
 }

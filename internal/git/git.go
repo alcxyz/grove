@@ -103,11 +103,39 @@ func newCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd
 	// stderrSummary reads untranslated messages. LANGUAGE changes only those, not
 	// the character encoding.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LANGUAGE=C")
+	if dir != "" {
+		cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+searchLimit(dir))
+	}
 	detachFromTerminal(cmd)
 	// Stop waiting on output pipes shortly after cancellation even if a
 	// helper process survived the kill.
 	cmd.WaitDelay = 5 * time.Second
 	return cmd
+}
+
+// searchLimit returns a value of GIT_CEILING_DIRECTORIES that keeps git from looking
+// for a repo above dir, the root of a checkout. If the .git there is gone, git would
+// otherwise work on the repo around it. A parent directory with a list separator in
+// its path cannot be named in this variable, so it has no such limit.
+func searchLimit(dir string) string {
+	if root, err := filepath.Abs(dir); err == nil {
+		dir = root
+	}
+	// Git compares the limit with the resolved path of its working directory.
+	if root, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = root
+	}
+	limits := filepath.Dir(dir)
+	if inherited := os.Getenv("GIT_CEILING_DIRECTORIES"); inherited != "" {
+		limits += string(os.PathListSeparator) + inherited
+	}
+	return limits
+}
+
+// CheckRepo reports why path is not the root of a usable checkout.
+func CheckRepo(path string) error {
+	_, err := run(path, "rev-parse", "--git-dir")
+	return err
 }
 
 // commandError describes the failure of a command in one short line, because the

@@ -591,6 +591,10 @@ func (m *Model) openLazygit(path string) tea.Cmd {
 	if lock == nil {
 		return nil
 	}
+	// Lazygit would open the repo around a checkout that has lost its own.
+	if err := gitpkg.CheckRepo(path); err != nil {
+		return func() tea.Msg { return lock.done(warningMsg(fmt.Sprintf("cannot open lazygit: %v", err))) }
+	}
 	c := exec.Command("lazygit", "-p", path)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
 		if err != nil {

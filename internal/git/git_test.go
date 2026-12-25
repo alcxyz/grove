@@ -552,3 +552,59 @@ func testPullDoesNotStash(t *testing.T, setting string) {
 		t.Error(err)
 	}
 }
+
+// A checkout inside another repo that loses its .git must not hand its commands to
+// the repo around it.
+func TestCommandsStayInTheirCheckout(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	outer := filepath.Join(root, "outer")
+	inner := filepath.Join(outer, "inner")
+	link := filepath.Join(root, "link")
+	gitCmd(t, root, "init", "-q", "--bare", remote)
+	gitCmd(t, root, "init", "-q", "-b", "main", outer)
+	gitCmd(t, outer, "config", "user.email", "grove@example.test")
+	gitCmd(t, outer, "config", "user.name", "Grove Test")
+	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "initial")
+	gitCmd(t, outer, "branch", "feature")
+	gitCmd(t, outer, "remote", "add", "origin", remote)
+	gitCmd(t, outer, "push", "-q", "-u", "origin", "main")
+	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "not pushed")
+	pushed := gitCmd(t, remote, "rev-parse", "main")
+	gitCmd(t, root, "init", "-q", "-b", "main", inner)
+	if err := os.Symlink(inner, link); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{inner, link} {
+		if err := CheckRepo(path); err != nil {
+			t.Errorf("CheckRepo(%s) = %v for a checkout", path, err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(inner, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	// An empty .git still passes the scan for checkouts.
+	if err := os.Mkdir(filepath.Join(inner, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{inner, link} {
+		for name, err := range map[string]error{
+			"check":    CheckRepo(path),
+			"push":     Push(path, nil),
+			"pull":     Pull(path, nil),
+			"checkout": Checkout(path, "feature", nil),
+			"fetch":    Fetch(path),
+		} {
+			if err == nil || !strings.Contains(err.Error(), "not a git repository") {
+				t.Errorf("%s in %s: error = %v, want no repository", name, path, err)
+			}
+		}
+	}
+	if got := gitCmd(t, remote, "rev-parse", "main"); got != pushed {
+		t.Error("the push sent the commits of the outer repo")
+	}
+	if got := gitCmd(t, outer, "branch", "--show-current"); got != "main" {
+		t.Errorf("outer repo is on %s, want main", got)
+	}
+}

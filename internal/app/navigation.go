@@ -1365,7 +1365,7 @@ func (m Model) detailSectionStarts() []int {
 
 	// Header block: name + divider + blank + (branch, status, sync, path) + optional stats + blank
 	headerLines := 8
-	if m.detailStats.CommitCount > 0 || m.detailStats.Contributors > 0 {
+	if model.ShowStats(m.detailStats, m.detailErrs) {
 		headerLines++
 	}
 
@@ -1446,7 +1446,7 @@ func (m *Model) buildDetailItems() {
 
 	// Header block: name, divider, blank, branch, status, sync, path = 7 lines
 	line := 7
-	if m.detailStats.CommitCount > 0 || m.detailStats.Contributors > 0 {
+	if model.ShowStats(m.detailStats, m.detailErrs) {
 		line++ // stats line
 	}
 	line++ // trailing blank after header

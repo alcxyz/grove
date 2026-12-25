@@ -277,6 +277,10 @@ func renderRepoRow(r model.Repo, selected bool, prCount, branchCount, issueCount
 	if syncStyled == "" {
 		syncStyled = CleanStyle.Render("✓")
 	}
+	if r.StatusErr != "" {
+		statusStyled = FailStyle.Render("error")
+		syncStyled = DimStyle.Render("?")
+	}
 	// In CI-block-jump mode (hlField=="subject") the highlight value is a CI
 	// conclusion string, so we highlight the repo name to make the group clear.
 	nameStyled := hlText(name, "subject", hlField, hlValue)
@@ -485,6 +489,8 @@ func formatChecks(checks string) string {
 		return FailStyle.Render("✗ fail")
 	case "pending":
 		return PendingStyle.Render("● pending")
+	case "unknown":
+		return PendingStyle.Render("? unknown")
 	default:
 		return DimStyle.Render("—")
 	}

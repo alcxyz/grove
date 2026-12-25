@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/alcxyz/grove/internal/config"
+	"github.com/alcxyz/grove/internal/forge"
+	"github.com/alcxyz/grove/internal/model"
 )
 
 func TestDiscoverRepoPathsHonorsProfileExcludes(t *testing.T) {
@@ -114,5 +117,34 @@ func TestSplitWords(t *testing.T) {
 		if strings.Join(got, "|") != strings.Join(tc.want, "|") || len(got) != len(tc.want) {
 			t.Errorf("splitWords(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+type failingPRsProvider struct {
+	forge.Provider
+}
+
+func (failingPRsProvider) ListPRs(string) ([]model.PR, error) { return nil, errors.New("PRs down") }
+func (failingPRsProvider) ListIssues(string) ([]model.Issue, error) {
+	return []model.Issue{{Number: 7}}, nil
+}
+
+// Each part of the detail reports its own failure and keeps what did load.
+func TestLoadDetailReportsFailedParts(t *testing.T) {
+	profile := config.Profile{Name: "test", Owner: "org"}
+	repo := model.Repo{Name: "repo", Path: t.TempDir(), Profile: "test"} // not a git repository
+	providers := map[string]forge.Provider{profile.SocialRemote("repo", repo.Path).Key(): failingPRsProvider{}}
+
+	msg := loadDetail(repo, profile, providers, 1)().(detailLoadedMsg)
+	if msg.errs.PRs == nil || msg.errs.Commits == nil || msg.errs.Branches == nil || msg.errs.CommitCount == nil {
+		t.Errorf("missing errors: %+v", msg.errs)
+	}
+	if msg.errs.Issues != nil || len(msg.issues) != 1 {
+		t.Errorf("issues = %v, %v; want the loaded issue", msg.issues, msg.errs.Issues)
+	}
+
+	msg = loadDetail(repo, profile, nil, 1)().(detailLoadedMsg)
+	if !errors.Is(msg.errs.PRs, errNoProvider) || !errors.Is(msg.errs.Issues, errNoProvider) {
+		t.Errorf("a missing provider should be reported: %+v", msg.errs)
 	}
 }

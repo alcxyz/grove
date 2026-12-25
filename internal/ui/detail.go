@@ -38,7 +38,32 @@ func detailSection(b *strings.Builder, title string, total, maxRows int, lineNum
 	}
 }
 
-func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, issues []model.Issue, localBranches []string, remoteBranches []model.BranchInfo, runs []model.WorkflowRun, stats model.RepoStats, width int, highlightLine int) string {
+// statCount renders a header count, or that it could not be read.
+func statCount(n int, err error) string {
+	if err != nil {
+		return FailStyle.Render("unavailable")
+	}
+	return HeaderStyle.Render(fmt.Sprintf("%d", n))
+}
+
+// sectionTitle labels a detail section with its item count, or with "?" when
+// the items could not be loaded.
+func sectionTitle(name string, total int, err error) string {
+	if err != nil {
+		return fmt.Sprintf("  %s (?)", name)
+	}
+	return fmt.Sprintf("  %s (%d)", name, total)
+}
+
+// emptySection is the single line shown for a section without items.
+func emptySection(err error, width int) string {
+	if err != nil {
+		return FailStyle.Render(truncate("unavailable: "+err.Error(), width-2)) + "\n"
+	}
+	return DimStyle.Render("(none)") + "\n"
+}
+
+func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, issues []model.Issue, localBranches []string, remoteBranches []model.BranchInfo, runs []model.WorkflowRun, stats model.RepoStats, errs model.DetailErrors, width int, highlightLine int) string {
 	var b strings.Builder
 	lineNum := 0
 
@@ -68,6 +93,10 @@ func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, i
 	if syncInfo == "" {
 		syncInfo = CleanStyle.Render("up to date")
 	}
+	if repo.StatusErr != "" {
+		status = FailStyle.Render(truncate("unavailable: "+repo.StatusErr, width-11))
+		syncInfo = DimStyle.Render("unknown")
+	}
 
 	fmt.Fprintf(&b, "  Branch:  %s\n", HeaderStyle.Render(OneLine(repo.Branch)))
 	lineNum++
@@ -77,10 +106,10 @@ func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, i
 	lineNum++
 	fmt.Fprintf(&b, "  Path:    %s\n", DimStyle.Render(OneLine(repo.Path)))
 	lineNum++
-	if stats.CommitCount > 0 || stats.Contributors > 0 {
-		fmt.Fprintf(&b, "  Commits: %s", HeaderStyle.Render(fmt.Sprintf("%d", stats.CommitCount)))
-		if stats.Contributors > 0 {
-			fmt.Fprintf(&b, "   Contributors: %s", HeaderStyle.Render(fmt.Sprintf("%d", stats.Contributors)))
+	if model.ShowStats(stats, errs) {
+		fmt.Fprintf(&b, "  Commits: %s", statCount(stats.CommitCount, errs.CommitCount))
+		if stats.Contributors > 0 || errs.Contributors != nil {
+			fmt.Fprintf(&b, "   Contributors: %s", statCount(stats.Contributors, errs.Contributors))
 		}
 		b.WriteString("\n")
 		lineNum++
@@ -89,9 +118,9 @@ func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, i
 	lineNum++
 
 	// ── Local branches ───────────────────────────────────────────────────────
-	write := detailSection(&b, fmt.Sprintf("  Local branches (%d)", len(localBranches)), len(localBranches), 12, &lineNum, highlightLine)
+	write := detailSection(&b, sectionTitle("Local branches", len(localBranches), errs.Branches), len(localBranches), 12, &lineNum, highlightLine)
 	if len(localBranches) == 0 {
-		b.WriteString(DimStyle.Render("  (none)\n"))
+		b.WriteString("  " + emptySection(errs.Branches, width))
 		lineNum++
 	} else {
 		for _, br := range localBranches {
@@ -139,9 +168,9 @@ func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, i
 	lineNum++
 
 	// ── Open PRs ─────────────────────────────────────────────────────────────
-	write = detailSection(&b, fmt.Sprintf("  Open PRs (%d)", len(prs)), len(prs), 10, &lineNum, highlightLine)
+	write = detailSection(&b, sectionTitle("Open PRs", len(prs), errs.PRs), len(prs), 10, &lineNum, highlightLine)
 	if len(prs) == 0 {
-		b.WriteString(DimStyle.Render("  (none)\n"))
+		b.WriteString("  " + emptySection(errs.PRs, width))
 		lineNum++
 	} else {
 		for _, pr := range prs {
@@ -154,9 +183,9 @@ func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, i
 	lineNum++
 
 	// ── Open Issues ──────────────────────────────────────────────────────────
-	write = detailSection(&b, fmt.Sprintf("  Open issues (%d)", len(issues)), len(issues), 10, &lineNum, highlightLine)
+	write = detailSection(&b, sectionTitle("Open issues", len(issues), errs.Issues), len(issues), 10, &lineNum, highlightLine)
 	if len(issues) == 0 {
-		b.WriteString(DimStyle.Render("  (none)\n"))
+		b.WriteString("  " + emptySection(errs.Issues, width))
 		lineNum++
 	} else {
 		for _, iss := range issues {
@@ -190,9 +219,9 @@ func RenderRepoDetail(repo model.Repo, commits []model.Commit, prs []model.PR, i
 	lineNum++
 
 	// ── Recent commits ───────────────────────────────────────────────────────
-	write = detailSection(&b, fmt.Sprintf("  Recent commits (%d)", len(commits)), len(commits), 10, &lineNum, highlightLine)
+	write = detailSection(&b, sectionTitle("Recent commits", len(commits), errs.Commits), len(commits), 10, &lineNum, highlightLine)
 	if len(commits) == 0 {
-		b.WriteString(DimStyle.Render("  (none)\n"))
+		b.WriteString("  " + emptySection(errs.Commits, width))
 		lineNum++
 	} else {
 		for _, c := range commits {
@@ -421,7 +450,7 @@ var helpPages = [2][]struct {
 		{"Column reference", [][2]string{
 			{"PR / Br  (tab 1)", "open PR count · branch count  (heat: blue→yellow→red)"},
 			{"CI  (tab 1)", "latest run: ✓ success · ✗ failure · ● running · — none"},
-			{"Checks  (tab 2)", "PR status check rollup: ✓ pass · ✗ fail · ● pending · — none"},
+			{"Checks  (tab 2)", "PR status check rollup: ✓ pass · ✗ fail · ● pending · ? unknown · — none"},
 			{"↑n / ↓n  (tab 1)", "commits ahead / behind remote"},
 			{"dirty / clean  (tab 1)", "working tree has uncommitted changes"},
 			{"✓  (tab 1)", "sync — local and remote are even"},

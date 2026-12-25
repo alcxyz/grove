@@ -66,6 +66,47 @@ func TestRunErrorsIncludeGitStderr(t *testing.T) {
 	}
 }
 
+func TestRepoWithoutCommitsIsReadable(t *testing.T) {
+	dir := t.TempDir()
+	gitCmd(t, dir, "init", "-b", "main")
+	r, err := GetRepoStatus(dir)
+	if err != nil || r.Branch != "main" {
+		t.Errorf("GetRepoStatus = %+v, %v; want branch main", r, err)
+	}
+	if commits, err := RecentCommits(dir, 5); err != nil || len(commits) != 0 {
+		t.Errorf("RecentCommits = %v, %v", commits, err)
+	}
+	if n, err := CommitCount(dir); err != nil || n != 0 {
+		t.Errorf("CommitCount = %d, %v", n, err)
+	}
+	if n, err := Contributors(dir); err != nil || n != 0 {
+		t.Errorf("Contributors = %d, %v", n, err)
+	}
+}
+
+func TestUnreadableRepoReportsErrors(t *testing.T) {
+	dir := t.TempDir()
+	gitCmd(t, dir, "init", "-b", "main")
+	gitCmd(t, dir, "-c", "user.email=grove@example.test", "-c", "user.name=Grove Test", "commit", "--allow-empty", "-m", "initial")
+	// An unreadable index breaks git status but not the branch lookup.
+	if err := os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := GetRepoStatus(dir); err == nil || r.Branch != "main" {
+		t.Errorf("GetRepoStatus = %+v, %v; want branch main and an error", r, err)
+	}
+	// So does a branch whose commit is missing.
+	if err := os.RemoveAll(filepath.Join(dir, ".git", "objects")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".git", "objects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if commits, err := RecentCommits(dir, 5); err == nil {
+		t.Errorf("RecentCommits = %v, want an error", commits)
+	}
+}
+
 func TestStderrSummary(t *testing.T) {
 	stderr := `To example.test:repo.git
  ! [rejected]        main -> main (fetch first)

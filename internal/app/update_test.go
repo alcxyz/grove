@@ -583,8 +583,21 @@ func TestUnknownCheckoutPathSelectsNoRepo(t *testing.T) {
 	if m.showDetail || cmd != nil {
 		t.Error("enter opened a detail pane for another checkout")
 	}
-	if m.statusMsg != "local checkout not loaded" {
+	if m.statusMsg != checkoutNotLoaded {
 		t.Errorf("statusMsg = %q", m.statusMsg)
+	}
+
+	m.branches = []model.BranchInfo{{Repo: "org/shared", RepoPath: "/tmp/b/shared", Name: "dev", Profile: "test"}}
+	m.activity = []model.Commit{{Repo: "shared", RepoPath: "/tmp/b/shared", Hash: "aaa", Profile: "test"}}
+	for _, tc := range []struct {
+		tab tab
+		key string
+	}{{tabBranches, " "}, {tabActivity, "o"}} {
+		m.activeTab = tc.tab
+		m.statusMsg = ""
+		if m = sendKey(m, tc.key); m.statusMsg != checkoutNotLoaded {
+			t.Errorf("tab %d key %q: statusMsg = %q", tc.tab, tc.key, m.statusMsg)
+		}
 	}
 }
 

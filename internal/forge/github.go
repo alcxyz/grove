@@ -463,21 +463,29 @@ func summarizeReviews(states []string) string {
 	return ""
 }
 
+// checkSummary combines a commit's legacy statuses and Actions runs. A failure
+// seen in either is definite. Otherwise, if one of them cannot be read, the
+// result is "unknown", since the missing source may hold a failure.
 func (g *GitHubProvider) checkSummary(repoFullName, sha string) string {
 	if sha == "" {
 		return ""
 	}
 	hasSignal := false
 	hasPending := false
+	incomplete := false
 
-	if data, err := g.apiGet(fmt.Sprintf("/repos/%s/commits/%s/status", repoFullName, sha)); err == nil {
+	if data, err := g.apiGet(fmt.Sprintf("/repos/%s/commits/%s/status", repoFullName, sha)); err != nil {
+		incomplete = true
+	} else {
 		var status struct {
 			State      string `json:"state"`
 			TotalCount int    `json:"total_count"`
 		}
 		// The combined status is "pending" when a commit has no legacy
 		// statuses at all, so only count it when statuses exist.
-		if json.Unmarshal(data, &status) == nil && status.State != "" && status.TotalCount > 0 {
+		if json.Unmarshal(data, &status) != nil {
+			incomplete = true
+		} else if status.State != "" && status.TotalCount > 0 {
 			hasSignal = true
 			switch strings.ToLower(status.State) {
 			case "failure", "error":
@@ -488,7 +496,9 @@ func (g *GitHubProvider) checkSummary(repoFullName, sha string) string {
 		}
 	}
 
-	if data, err := g.apiGet(fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&per_page=100", repoFullName, sha)); err == nil {
+	if data, err := g.apiGet(fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&per_page=100", repoFullName, sha)); err != nil {
+		incomplete = true
+	} else {
 		var resp struct {
 			TotalCount   int `json:"total_count"`
 			WorkflowRuns []struct {
@@ -496,7 +506,9 @@ func (g *GitHubProvider) checkSummary(repoFullName, sha string) string {
 				Conclusion string `json:"conclusion"`
 			} `json:"workflow_runs"`
 		}
-		if json.Unmarshal(data, &resp) == nil && resp.TotalCount > 0 {
+		if json.Unmarshal(data, &resp) != nil {
+			incomplete = true
+		} else if resp.TotalCount > 0 {
 			hasSignal = true
 			for _, run := range resp.WorkflowRuns {
 				if strings.ToLower(run.Status) != "completed" {
@@ -514,6 +526,9 @@ func (g *GitHubProvider) checkSummary(repoFullName, sha string) string {
 		}
 	}
 
+	if incomplete {
+		return "unknown"
+	}
 	if hasPending {
 		return "pending"
 	}

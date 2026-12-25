@@ -166,7 +166,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.repos = msg.repos
 		m.restoreSelection(selected)
 		m.loading = false
-		m.setLoadStatus(fmt.Sprintf("%d repositories loaded", len(msg.repos)))
+		unreadable := 0
+		for _, r := range msg.repos {
+			if r.StatusErr != "" {
+				unreadable++
+			}
+		}
+		if unreadable > 0 {
+			m.setLoadStatus(fmt.Sprintf("%d repositories loaded (%d with unreadable git status)", len(msg.repos), unreadable))
+		} else {
+			m.setLoadStatus(fmt.Sprintf("%d repositories loaded", len(msg.repos)))
+		}
 
 	case prsLoadedMsg:
 		selected := m.selectionKey()
@@ -200,10 +210,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		selected := m.selectionKey()
 		m.activity = msg.commits
 		m.restoreSelection(selected)
-		delete(m.inFlight, tabActivity)
+		m.setLoadErrors(tabActivity, msg.errors)
 		m.activityLoadedAt = time.Now()
 		m.loading = false
-		m.setLoadStatus(fmt.Sprintf("%d recent commits", len(msg.commits)))
+		if len(msg.errors) > 0 {
+			m.setLoadStatus(fmt.Sprintf("%d recent commits (%d repos failed)", len(msg.commits), len(msg.errors)))
+		} else {
+			m.setLoadStatus(fmt.Sprintf("%d recent commits", len(msg.commits)))
+		}
 		go cache.SaveActivity(m.cacheDir, m.cacheKey, msg.commits) //nolint:errcheck
 
 	case runsLoadedMsg:
@@ -259,6 +273,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.detailIssues = msg.issues
 		m.detailBranches = msg.branches
 		m.detailStats = msg.stats
+		m.detailErrs = msg.errs
 		m.buildDetailItems()
 		m.detailCursor = 0
 		m.detailScroll = 0
@@ -528,6 +543,7 @@ func (m *Model) startDetail(repo model.Repo) tea.Cmd {
 	m.detailIssues = nil
 	m.detailBranches = nil
 	m.detailStats = model.RepoStats{}
+	m.detailErrs = model.DetailErrors{}
 	m.detailItems = nil
 	m.detailCursor = 0
 	m.detailScroll = 0
@@ -558,6 +574,10 @@ func (m *Model) nextView() int {
 	return m.viewSeq
 }
 
+// checkoutNotLoaded is the status for a row whose local repo is not among the
+// loaded ones, for example cached data for a checkout that has moved.
+const checkoutNotLoaded = "local checkout not loaded"
+
 // openAtCursor opens the in-app view for the selected row: the diff on the
 // Activity tab, the repo's detail pane on every other tab.
 func (m Model) openAtCursor() (tea.Model, tea.Cmd) {
@@ -574,7 +594,7 @@ func (m Model) openAtCursor() (tea.Model, tea.Cmd) {
 	}
 	repo, ok := m.repoForDetailNav(m.cursor)
 	if !ok {
-		m.statusMsg = "local checkout not loaded"
+		m.statusMsg = checkoutNotLoaded
 		return m, nil
 	}
 	cmd := m.startDetail(repo)
@@ -606,7 +626,9 @@ func (m Model) handleDiffKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.showDiff = false
 	case "o":
 		if c, ok := m.commitAtCursor(); ok {
-			if r, ok := m.repoByRow(c.Repo, c.Profile, c.RepoPath); ok && r.Owner != "" {
+			if r, ok := m.repoByRow(c.Repo, c.Profile, c.RepoPath); !ok {
+				m.statusMsg = checkoutNotLoaded
+			} else if r.Owner != "" {
 				if profile, ok := profileByName(m.cfg.Profiles, r.Profile); ok {
 					remote := profile.CodeRemote(r.Name, r.Path)
 					if prov := providerForRemote(m.providers, remote); prov != nil {
@@ -1110,6 +1132,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if path := m.repoPathAtCursor(); path != "" {
 					return m, launchLazygitOnBranch(path, br.Name)
 				}
+				m.statusMsg = checkoutNotLoaded
+				return m, nil
 			}
 			m.statusMsg = "nothing selected"
 		case tabCI:
@@ -1227,7 +1251,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabActivity:
 			if c, ok := m.commitAtCursor(); ok {
-				if r, ok := m.repoByRow(c.Repo, c.Profile, c.RepoPath); ok && r.Owner != "" {
+				if r, ok := m.repoByRow(c.Repo, c.Profile, c.RepoPath); !ok {
+					m.statusMsg = checkoutNotLoaded
+				} else if r.Owner != "" {
 					if profile, ok := profileByName(m.cfg.Profiles, r.Profile); ok {
 						remote := profile.CodeRemote(r.Name, r.Path)
 						if prov := providerForRemote(m.providers, remote); prov != nil {

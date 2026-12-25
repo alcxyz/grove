@@ -34,7 +34,7 @@ func TestMetadataIsPlainBeforeStyling(t *testing.T) {
 				return RenderBranches([]BranchGroup{{Name: s, Branches: []model.BranchInfo{{Repo: s, Name: s, Author: s}}}}, 0, 240, 0, 40, nil, "subject", clean)
 			},
 			"detail": func(s string) string {
-				return RenderRepoDetail(model.Repo{Name: s, Branch: s, Path: s}, []model.Commit{{Hash: s, Subject: s, Author: s}}, []model.PR{{Title: s, Author: s, Branch: s}}, []model.Issue{{Title: s, Author: s, Labels: []string{s}}}, []string{s}, []model.BranchInfo{{Name: s, Author: s}}, []model.WorkflowRun{{WorkflowName: s, Branch: s, Status: s, Conclusion: s}}, model.RepoStats{}, 120, 5)
+				return RenderRepoDetail(model.Repo{Name: s, Branch: s, Path: s}, []model.Commit{{Hash: s, Subject: s, Author: s}}, []model.PR{{Title: s, Author: s, Branch: s}}, []model.Issue{{Title: s, Author: s, Labels: []string{s}}}, []string{s}, []model.BranchInfo{{Name: s, Author: s}}, []model.WorkflowRun{{WorkflowName: s, Branch: s, Status: s, Conclusion: s}}, model.RepoStats{}, model.DetailErrors{}, 120, 5)
 			},
 			"errors": func(s string) string {
 				return RenderErrors([]string{s}) + RenderDependencyWarnings([]string{s}, 5) + RenderAuthError("forgejo", []string{s})

@@ -175,6 +175,7 @@ type Model struct {
 	detailIssues   []model.Issue
 	detailBranches []string
 	detailStats    model.RepoStats
+	detailErrs     model.DetailErrors
 	detailScroll   int          // scroll offset within the detail content
 	detailCursor   int          // flat index into detailItems
 	detailItems    []detailItem // selectable items with section/line info
@@ -251,7 +252,10 @@ type branchesLoadedMsg struct {
 	branches []model.BranchInfo
 	errors   []string
 }
-type activityLoadedMsg struct{ commits []model.Commit }
+type activityLoadedMsg struct {
+	commits []model.Commit
+	errors  []string
+}
 type fetchDoneMsg struct{ msg string }
 type statusMsg string
 
@@ -271,6 +275,7 @@ type detailLoadedMsg struct {
 	issues   []model.Issue
 	branches []string
 	stats    model.RepoStats
+	errs     model.DetailErrors
 }
 
 type diffLoadedMsg struct {

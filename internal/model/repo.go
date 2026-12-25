@@ -13,6 +13,7 @@ type Repo struct {
 	LastAuthor string
 	Owner      string
 	Profile    string
+	StatusErr  string // why git status could not be read; Dirty, Ahead and Behind are then unknown
 }
 
 type PR struct {
@@ -23,7 +24,7 @@ type PR struct {
 	Author         string
 	Branch         string
 	State          string
-	Checks         string // "pass", "fail", "pending", ""
+	Checks         string // "pass", "fail", "pending", "unknown" (could not be read), ""
 	ReviewDecision string // "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", ""
 	UpdatedAt      time.Time
 	URL            string
@@ -56,6 +57,22 @@ type Commit struct {
 type RepoStats struct {
 	CommitCount  int
 	Contributors int
+}
+
+// DetailErrors holds the reason each part of a repo's detail is unavailable.
+// A nil error means the part was loaded, so empty data means there is none.
+type DetailErrors struct {
+	Commits      error
+	PRs          error
+	Issues       error
+	Branches     error
+	CommitCount  error
+	Contributors error
+}
+
+// ShowStats reports whether the detail header has a stats line.
+func ShowStats(stats RepoStats, errs DetailErrors) bool {
+	return stats.CommitCount > 0 || stats.Contributors > 0 || errs.CommitCount != nil || errs.Contributors != nil
 }
 
 type WorkflowRun struct {

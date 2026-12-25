@@ -352,7 +352,7 @@ Tab 7 shows open repository milestones across GitHub and Forgejo profiles:
 | `CI`             | Latest CI run: `✓` success / `✗` failure / `●` running / `—` no data |
 | `●` (tab 4)      | Branch has an open PR                                                |
 | `∈` (tab 4)      | Branch is merged into the default branch                             |
-| PR checks (tab 2) | PR status rollup from Actions workflow runs and commit statuses: `✓ pass` / `✗ fail` / `● pending` / `—` none |
+| PR checks (tab 2) | PR status rollup from Actions workflow runs and commit statuses: `✓ pass` / `✗ fail` / `● pending` / `? unknown` when statuses or runs could not be read / `—` none |
 
 ## External tools
 
@@ -408,7 +408,7 @@ Each data file is a JSON object `{ "cached_at": <RFC3339>, "config_key": <string
 
 **TTL** — controlled by `refresh_secs` in config (default 300 s). On startup and on every tab switch, grove checks whether the data for that tab is older than the TTL. If so, a background fetch is triggered automatically. Auto-refresh (toggled with `R`, on by default) reloads local repo state every `refresh_secs`, along with the active tab's forge data; on the Dashboard it reloads PRs, CI runs, and issues. Only one load per tab runs at a time.
 
-**Cache invalidation** — each file stores a `config_key` derived from the resolved remote config and prefixes of all configured profiles. If the config changes (new profile, different owner, changed prefixes, or different concern-specific remotes), the key changes and all cached data is treated as a miss, forcing a full refresh on next launch.
+**Cache invalidation** — each file stores a `config_key` derived from the scanned paths, the resolved remote config, the order of groups and repo entries, and the prefixes of all configured profiles. If any of these change, including by starting grove on other paths (`grove ~/work`), the key changes and all cached data is treated as a miss, forcing a full refresh on next launch.
 
 **Forcing a refresh** — press `r` to refresh the active tab immediately, or `ctrl+f` to `git fetch` all repos.
 

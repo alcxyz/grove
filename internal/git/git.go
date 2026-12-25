@@ -87,11 +87,22 @@ func stderrSummary(stderr string) string {
 	return first
 }
 
+// hasNoCommits reports whether HEAD names a branch without commits, as in a
+// new repository. History commands fail there although nothing is wrong.
+func hasNoCommits(path string) bool {
+	if _, err := run(path, "symbolic-ref", "-q", "HEAD"); err != nil {
+		return false
+	}
+	_, err := run(path, "rev-parse", "-q", "--verify", "HEAD")
+	return err != nil && !errors.Is(err, errTimedOut)
+}
+
+// GetRepoStatus returns what could be read even when it also returns an error.
 func GetRepoStatus(path string) (model.Repo, error) {
 	name := filepath.Base(path)
 	r := model.Repo{Name: name, Path: path}
 
-	branch, err := run(path, "rev-parse", "--abbrev-ref", "HEAD")
+	branch, err := CurrentBranch(path)
 	if err != nil {
 		return r, err
 	}
@@ -129,6 +140,9 @@ func GetRepoStatus(path string) (model.Repo, error) {
 func RecentCommits(path string, n int) ([]model.Commit, error) {
 	out, err := run(path, "log", fmt.Sprintf("-%d", n), "--format=%h\t%s\t%an\t%aI")
 	if err != nil {
+		if hasNoCommits(path) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if out == "" {
@@ -231,6 +245,9 @@ func CommitDiffFormatted(repoPath, hash string, width int) (string, bool, error)
 func CommitCount(path string) (int, error) {
 	out, err := run(path, "rev-list", "--count", "HEAD")
 	if err != nil {
+		if hasNoCommits(path) {
+			return 0, nil
+		}
 		return 0, err
 	}
 	return strconv.Atoi(strings.TrimSpace(out))
@@ -240,6 +257,9 @@ func CommitCount(path string) (int, error) {
 func Contributors(path string) (int, error) {
 	out, err := run(path, "shortlog", "-sn", "--no-merges", "HEAD")
 	if err != nil {
+		if hasNoCommits(path) {
+			return 0, nil
+		}
 		return 0, err
 	}
 	if out == "" {

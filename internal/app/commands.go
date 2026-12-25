@@ -148,7 +148,7 @@ func loadRepos(profiles []config.Profile, seq int) tea.Cmd {
 				defer wg.Done()
 				r, err := gitpkg.GetRepoStatus(pp.path)
 				if err != nil {
-					r = model.Repo{Name: filepath.Base(pp.path), Path: pp.path}
+					r.StatusErr = err.Error()
 				}
 				r.Owner = pp.profile.CodeRemote(r.Name, pp.path).Owner
 				r.Profile = pp.profile.Name
@@ -313,6 +313,7 @@ func loadActivity(profiles []config.Profile) tea.Cmd {
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		var all []model.Commit
+		var errs []string
 
 		for _, pp := range pairs {
 			wg.Add(1)
@@ -321,6 +322,9 @@ func loadActivity(profiles []config.Profile) tea.Cmd {
 				repoName := filepath.Base(pp.path)
 				commits, err := gitpkg.RecentCommits(pp.path, 3)
 				if err != nil {
+					mu.Lock()
+					errs = append(errs, fmt.Sprintf("%s: %v", repoName, err))
+					mu.Unlock()
 					return
 				}
 				for i := range commits {
@@ -343,7 +347,7 @@ func loadActivity(profiles []config.Profile) tea.Cmd {
 		if len(all) > 30 {
 			all = all[:30]
 		}
-		return activityLoadedMsg{all}
+		return activityLoadedMsg{commits: all, errors: errs}
 	}
 }
 
@@ -511,11 +515,12 @@ func loadDetail(repo model.Repo, profile config.Profile, providers map[string]fo
 		var issues []model.Issue
 		var branches []string
 		var stats model.RepoStats
+		var errs model.DetailErrors // each goroutine sets only its own fields
 
 		wg.Add(6)
 		go func() {
 			defer wg.Done()
-			commits, _ = gitpkg.RecentCommits(repo.Path, 15)
+			commits, errs.Commits = gitpkg.RecentCommits(repo.Path, 15)
 			for i := range commits {
 				commits[i].RepoPath = repo.Path
 				commits[i].Repo = repo.Name
@@ -526,13 +531,15 @@ func loadDetail(repo model.Repo, profile config.Profile, providers map[string]fo
 			remote := profile.SocialRemote(repo.Name, repo.Path)
 			if remote.Owner != "" {
 				if provider := providerForRemote(providers, remote); provider != nil {
-					prs, _ = provider.ListPRs(remote.FullName(repo.Name))
+					prs, errs.PRs = provider.ListPRs(remote.FullName(repo.Name))
 					localRepoFull := remote.Owner + "/" + repo.Name
 					for i := range prs {
 						prs[i].Profile = profile.Name
 						prs[i].Repo = localRepoFull
 						prs[i].RepoPath = repo.Path
 					}
+				} else {
+					errs.PRs = errNoProvider
 				}
 			}
 		}()
@@ -541,31 +548,33 @@ func loadDetail(repo model.Repo, profile config.Profile, providers map[string]fo
 			remote := profile.SocialRemote(repo.Name, repo.Path)
 			if remote.Owner != "" {
 				if provider := providerForRemote(providers, remote); provider != nil {
-					issues, _ = provider.ListIssues(remote.FullName(repo.Name))
+					issues, errs.Issues = provider.ListIssues(remote.FullName(repo.Name))
 					localRepoFull := remote.Owner + "/" + repo.Name
 					for i := range issues {
 						issues[i].Profile = profile.Name
 						issues[i].Repo = localRepoFull
 						issues[i].RepoPath = repo.Path
 					}
+				} else {
+					errs.Issues = errNoProvider
 				}
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			branches, _ = gitpkg.LocalBranches(repo.Path)
+			branches, errs.Branches = gitpkg.LocalBranches(repo.Path)
 		}()
 		go func() {
 			defer wg.Done()
-			stats.CommitCount, _ = gitpkg.CommitCount(repo.Path)
+			stats.CommitCount, errs.CommitCount = gitpkg.CommitCount(repo.Path)
 		}()
 		go func() {
 			defer wg.Done()
-			stats.Contributors, _ = gitpkg.Contributors(repo.Path)
+			stats.Contributors, errs.Contributors = gitpkg.Contributors(repo.Path)
 		}()
 		wg.Wait()
 
-		return detailLoadedMsg{seq: seq, commits: commits, prs: prs, issues: issues, branches: branches, stats: stats}
+		return detailLoadedMsg{seq: seq, commits: commits, prs: prs, issues: issues, branches: branches, stats: stats, errs: errs}
 	}
 }
 

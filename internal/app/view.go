@@ -301,7 +301,7 @@ func (m Model) View() string {
 			if m.detailCursor >= 0 && m.detailCursor < len(m.detailItems) {
 				hlLine = m.detailItems[m.detailCursor].Line
 			}
-			content := ui.RenderRepoDetail(repo, m.detailCommits, m.detailPRs, m.detailIssues, m.detailBranches, remoteBranches, ciRuns, m.detailStats, cw, hlLine)
+			content := ui.RenderRepoDetail(repo, m.detailCommits, m.detailPRs, m.detailIssues, m.detailBranches, remoteBranches, ciRuns, m.detailStats, m.detailErrs, cw, hlLine)
 			lines := strings.Split(content, "\n")
 			start := m.detailScroll
 			if start > len(lines) {
@@ -367,6 +367,9 @@ func (m Model) View() string {
 			}
 		case tabActivity:
 			b.WriteString(ui.RenderActivity(m.groupedActivity(), m.cursor, cw, so, sh, hlField, hlValue))
+			if len(m.activity) == 0 && len(errLog) > 0 {
+				b.WriteString(ui.RenderErrors(errLog))
+			}
 		case tabCI:
 			if authKind != "" && len(m.runs) == 0 {
 				b.WriteString(ui.RenderAuthError(authKind, errLog))

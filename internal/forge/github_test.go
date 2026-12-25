@@ -380,6 +380,51 @@ func TestGitHubCheckSummaryIgnoresEmptyCombinedStatus(t *testing.T) {
 	}
 }
 
+func TestGitHubCheckSummaryWithUnreadableSource(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	runs := func(status, conclusion string) map[string]any {
+		return map[string]any{
+			"total_count":   1,
+			"workflow_runs": []map[string]any{{"status": status, "conclusion": conclusion}},
+		}
+	}
+	status := func(state string) map[string]any { return map[string]any{"state": state, "total_count": 1} }
+	for _, tc := range []struct {
+		name         string
+		status, runs map[string]any // nil answers with an error
+		want         string
+	}{
+		{"both readable", status("success"), runs("completed", "success"), "pass"},
+		{"statuses missing", nil, runs("completed", "success"), "unknown"},
+		{"runs missing", status("success"), nil, "unknown"},
+		{"runs missing while pending", status("pending"), nil, "unknown"},
+		{"both missing", nil, nil, "unknown"},
+		{"failure with statuses missing", nil, runs("completed", "failure"), "fail"},
+		{"failure with runs missing", status("failure"), nil, "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := tc.runs
+				if strings.HasSuffix(r.URL.Path, "/status") {
+					body = tc.status
+				}
+				if body == nil {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				writeJSON(t, w, body)
+			}))
+			defer server.Close()
+			provider := NewGitHubProvider(ProviderConfig{})
+			provider.apiURL = server.URL
+			if got := provider.checkSummary("alcxyz/grove", "abc123"); got != tc.want {
+				t.Errorf("checkSummary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGitHubRateLimitIsNotAuthFailure(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")

@@ -606,6 +606,11 @@ func (p Profile) CodeRemote(repoName, repoPath string) Remote {
 	return remote
 }
 
+// GroupCodeRemote resolves the code remote of repos in g that have no override.
+func (p Profile) GroupCodeRemote(g Group) Remote {
+	return mergeRemote(p.codeDefaults(), g.Code)
+}
+
 // SocialRemote resolves the forge used for pull requests and issues.
 func (p Profile) SocialRemote(repoName, repoPath string) Remote {
 	remote := mergeRemote(p.codeDefaults(), p.Social)

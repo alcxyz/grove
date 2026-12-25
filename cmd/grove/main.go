@@ -126,7 +126,9 @@ Config: ` + config.ConfigPath() + "\n")
 		for _, warning := range cfgWarnings {
 			fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
 		}
-		clone.Run(cfg)
+		if err := clone.Run(cfg, os.Args[2:]); err != nil {
+			fatalf("%v", err)
+		}
 		return
 	}
 

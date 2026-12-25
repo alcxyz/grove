@@ -1,6 +1,7 @@
 package clone
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,69 +13,254 @@ import (
 	"github.com/alcxyz/grove/internal/forge"
 )
 
-// Run enumerates org repos for each matching profile and clones any that
-// are missing locally.
-func Run(cfg config.Config) {
-	// Optional profile names from args: grove clone [profile1 profile2 ...]
-	filter := parseProfileFilter(cfg, os.Args[2:])
+type providerFactory func(forge.ProviderConfig) (forge.Provider, error)
+
+// Run enumerates the repos on each selected profile's code remotes and clones
+// any that are missing locally. names selects profiles; none means all. The
+// error reports every listing or clone that failed, after the others have run.
+func Run(cfg config.Config, names []string) error {
+	return run(cfg, names, forge.NewProvider)
+}
+
+func run(cfg config.Config, names []string, newProvider providerFactory) error {
+	filter, err := parseProfileFilter(cfg, names)
+	if err != nil {
+		return err
+	}
 
 	ran := false
+	failed := 0
 	for _, profile := range cfg.Profiles {
 		if filter != nil && !filter[profile.Name] {
 			continue
 		}
-		codeRemote := profile.CodeRemote("", "")
-		if codeRemote.Owner == "" || len(profile.BasePaths) == 0 {
+		sources := cloneSources(profile)
+		if len(sources) == 0 || len(profile.BasePaths) == 0 {
 			fmt.Fprintf(os.Stderr, "profile %q: missing owner or base_path, skipping\n", profile.Name)
 			continue
 		}
-		prov, err := forge.NewProvider(forge.ProviderConfig{
-			Forge:       codeRemote.Forge,
-			InstanceURL: codeRemote.InstanceURL,
-			Project:     codeRemote.Project,
-			TokenFile:   codeRemote.TokenFile,
-			AuthMode:    codeRemote.AuthMode,
-			CloneProto:  codeRemote.CloneProto,
-			SSHHost:     codeRemote.SSHHost,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "profile %q: %v\n", profile.Name, err)
-			continue
-		}
 		ran = true
-		cloneProfile(profile, codeRemote.Owner, prov)
+		fmt.Printf("Profile %q\n", profile.Name)
+		for _, source := range sources {
+			failed += cloneSource(profile, source, newProvider)
+		}
 	}
 
 	if !ran {
-		fmt.Fprintln(os.Stderr, "No matching profiles with owner and base_path configured.")
-		os.Exit(1)
+		return errors.New("no matching profiles with owner and base_path configured")
+	}
+	if failed > 0 {
+		return fmt.Errorf("clone incomplete: %d failed", failed)
+	}
+	return nil
+}
+
+// cloneSources returns the distinct places to list repos from: the profile's
+// code remote and those its groups and repo overrides select.
+func cloneSources(profile config.Profile) []config.Remote {
+	if len(profile.BasePaths) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var sources []config.Remote
+	add := func(remote config.Remote) {
+		source := listingSource(remote)
+		if source.Owner == "" || seen[source.Key()] {
+			return
+		}
+		seen[source.Key()] = true
+		sources = append(sources, source)
+	}
+	add(profile.CodeRemote("", ""))
+	for _, group := range profile.ResolveGroups() {
+		// A match_path group applies only where a clone can end up under it.
+		if group.Match != "" || cloneCanLandIn(profile, group.MatchPath) {
+			add(profile.GroupCodeRemote(group))
+		}
+	}
+	for _, override := range profile.Repos {
+		add(codeRemoteFor(profile, override.Name))
+	}
+	return sources
+}
+
+// cloneCanLandIn reports whether a repo cloned to one of the profile's
+// destinations can match a match_path, which is a plain path prefix.
+func cloneCanLandIn(profile config.Profile, matchPath string) bool {
+	if matchPath == "" {
+		return false
+	}
+	dests := []string{profile.BasePaths[0]}
+	for _, g := range profile.Groups {
+		if receivesClones(g) {
+			dests = append(dests, g.BasePath)
+		}
+	}
+	for _, dest := range dests {
+		dir := filepath.Clean(dest) + string(os.PathSeparator)
+		if strings.HasPrefix(dir, matchPath) {
+			return true
+		}
+		// The prefix can also reach into the repo's own directory name.
+		if rest, ok := strings.CutPrefix(matchPath, dir); ok && !strings.ContainsRune(rest, os.PathSeparator) {
+			return true
+		}
+	}
+	return false
+}
+
+// listingSource reduces a remote to the fields that decide which repos it
+// lists, leaving out the repo name and clone transport.
+func listingSource(remote config.Remote) config.Remote {
+	remote.Repo = ""
+	remote.CloneProto = ""
+	remote.SSHHost = ""
+	return remote
+}
+
+// codeRemoteFor resolves the code remote of a local repo name at the path it
+// is cloned to, so it matches what the TUI resolves for the finished checkout.
+func codeRemoteFor(profile config.Profile, localName string) config.Remote {
+	return profile.CodeRemote(localName, filepath.Join(cloneDestFor(profile, localName), localName))
+}
+
+// target is one repo to have locally, under its local name.
+type target struct {
+	name   string
+	remote config.Remote
+}
+
+// targetsFrom maps the repo names listed by source to local repos. A repo is
+// left out when the profile resolves its local name to another remote.
+func targetsFrom(profile config.Profile, source config.Remote, remoteNames []string) []target {
+	resolvesHere := func(localName, remoteName string) (config.Remote, bool) {
+		remote := codeRemoteFor(profile, localName)
+		ok := listingSource(remote).Key() == source.Key() && remote.RepoName(localName) == remoteName
+		return remote, ok
+	}
+	var targets []target
+	taken := map[string]bool{}
+	for _, remoteName := range remoteNames {
+		mapped := false
+		for _, override := range profile.Repos {
+			remote, ok := resolvesHere(override.Name, remoteName)
+			if !ok {
+				continue
+			}
+			mapped = true
+			// Two entries can share a name; the first one decides its remote.
+			if !taken[override.Name] {
+				taken[override.Name] = true
+				targets = append(targets, target{name: override.Name, remote: remote})
+			}
+		}
+		if mapped {
+			continue
+		}
+		if remote, ok := resolvesHere(remoteName, remoteName); ok {
+			targets = append(targets, target{name: remoteName, remote: remote})
+		}
+	}
+	return targets
+}
+
+// unlistedOverrides returns the repos entries that name their own code remote
+// on source but are absent from its listing, for example because the
+// credentials cannot see them or the name is misspelled.
+func unlistedOverrides(profile config.Profile, source config.Remote, remoteNames []string) []target {
+	listed := map[string]bool{}
+	for _, name := range remoteNames {
+		listed[name] = true
+	}
+	taken := map[string]bool{}
+	var missing []target
+	for _, override := range profile.Repos {
+		if override.Code == (config.Remote{}) || taken[override.Name] {
+			continue
+		}
+		taken[override.Name] = true
+		remote := codeRemoteFor(profile, override.Name)
+		if listingSource(remote).Key() == source.Key() && !listed[remote.RepoName(override.Name)] {
+			missing = append(missing, target{name: override.Name, remote: remote})
+		}
+	}
+	return missing
+}
+
+// selected reports whether the profile's prefixes and exclusions keep a repo.
+func selected(profile config.Profile, name string) bool {
+	path := filepath.Join(cloneDestFor(profile, name), name)
+	return hasPrefix(profile.Prefixes, name) && !profile.ExcludesRepo(name, path)
+}
+
+func hasPrefix(prefixes []string, name string) bool {
+	if len(prefixes) == 0 {
+		return true
+	}
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func providerConfig(remote config.Remote) forge.ProviderConfig {
+	return forge.ProviderConfig{
+		Forge:       remote.Forge,
+		InstanceURL: remote.InstanceURL,
+		Project:     remote.Project,
+		TokenFile:   remote.TokenFile,
+		AuthMode:    remote.AuthMode,
+		CloneProto:  remote.CloneProto,
+		SSHHost:     remote.SSHHost,
 	}
 }
 
-func cloneProfile(profile config.Profile, owner string, provider forge.Provider) {
-	fmt.Printf("Profile %q  owner=%s\n", profile.Name, owner)
+// cloneSource clones the missing repos listed by one source and returns the
+// number of failures. A failed listing counts as one, as does each missing repo
+// that is configured for this source but not listed.
+func cloneSource(profile config.Profile, source config.Remote, newProvider providerFactory) int {
+	fmt.Printf("  owner=%s [%s]\n", source.Owner, source.EffectiveForge())
 
-	names, err := provider.ListRepos(owner, profile.Prefixes)
+	provider, err := newProvider(providerConfig(source))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "  error: %v\n", err)
-		return
+		return 1
 	}
-	fmt.Printf("  %d matching repos\n", len(names))
+	// Prefixes select local names, which a repo override can map to another
+	// remote name, so they are applied after the listing.
+	remoteNames, err := provider.ListRepos(source.Owner, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  error: %v\n", err)
+		return 1
+	}
 
-	var toClone []string
-	for _, name := range names {
-		if profile.ExcludesRepo(name, "") {
+	matching := 0
+	var toClone []target
+	for _, t := range targetsFrom(profile, source, remoteNames) {
+		if !selected(profile, t.name) {
 			continue
 		}
-		if !repoExistsInProfile(profile, name) {
-			toClone = append(toClone, name)
+		matching++
+		if !repoExistsInProfile(profile, t.name) {
+			toClone = append(toClone, t)
+		}
+	}
+	fmt.Printf("  %d matching repos\n", matching)
+
+	unlisted := 0
+	for _, t := range unlistedOverrides(profile, source, remoteNames) {
+		if selected(profile, t.name) && !repoExistsInProfile(profile, t.name) {
+			fmt.Fprintf(os.Stderr, "  ✗ %s: %s is not listed by this remote\n", t.name, t.remote.FullName(t.name))
+			unlisted++
 		}
 	}
 
-	alreadyPresent := len(names) - len(toClone)
+	alreadyPresent := matching - len(toClone)
 	if len(toClone) == 0 {
 		fmt.Printf("  all %d repos already present\n", alreadyPresent)
-		return
+		return unlisted
 	}
 	fmt.Printf("  %d already present, cloning %d\n", alreadyPresent, len(toClone))
 
@@ -87,16 +273,20 @@ func cloneProfile(profile config.Profile, owner string, provider forge.Provider)
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 
-	for _, name := range toClone {
+	for _, t := range toClone {
 		wg.Add(1)
-		go func(n string) {
+		go func(t target) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			dest := cloneDestFor(profile, n)
-			target := filepath.Join(dest, n)
-			results <- cloneResult{name: n, dest: dest, err: provider.CloneRepo(owner, n, target)}
-		}(name)
+			dest := cloneDestFor(profile, t.name)
+			// The clone transport can differ per repo within one source.
+			provider, err := newProvider(providerConfig(t.remote))
+			if err == nil {
+				err = provider.CloneRepo(t.remote.Owner, t.remote.RepoName(t.name), filepath.Join(dest, t.name))
+			}
+			results <- cloneResult{name: t.name, dest: dest, err: err}
+		}(t)
 	}
 	go func() {
 		wg.Wait()
@@ -114,13 +304,14 @@ func cloneProfile(profile config.Profile, owner string, provider forge.Provider)
 		}
 	}
 	fmt.Printf("  done — cloned: %d, failed: %d\n", cloned, failed)
+	return failed + unlisted
 }
 
 // parseProfileFilter validates the requested profile names and returns a set,
 // or nil when no filter is requested (meaning all profiles).
-func parseProfileFilter(cfg config.Config, names []string) map[string]bool {
+func parseProfileFilter(cfg config.Config, names []string) (map[string]bool, error) {
 	if len(names) == 0 {
-		return nil
+		return nil, nil
 	}
 	known := make(map[string]bool, len(cfg.Profiles))
 	for _, p := range cfg.Profiles {
@@ -138,15 +329,14 @@ func parseProfileFilter(cfg config.Config, names []string) map[string]bool {
 		for _, p := range cfg.Profiles {
 			avail = append(avail, fmt.Sprintf("%q", p.Name))
 		}
-		fmt.Fprintf(os.Stderr, "unknown profile(s): %s\navailable: %s\n",
+		return nil, fmt.Errorf("unknown profile(s): %s\navailable: %s",
 			strings.Join(unknown, ", "), strings.Join(avail, ", "))
-		os.Exit(1)
 	}
 	filter := make(map[string]bool, len(names))
 	for _, n := range names {
 		filter[n] = true
 	}
-	return filter
+	return filter, nil
 }
 
 // cloneDestFor returns the destination base directory for a repo. It checks
@@ -157,10 +347,7 @@ func parseProfileFilter(cfg config.Config, names []string) map[string]bool {
 // profile.BasePaths[0].
 func cloneDestFor(profile config.Profile, repoName string) string {
 	for _, g := range profile.Groups {
-		if g.BasePath == "" {
-			continue
-		}
-		if g.Match == "" && g.MatchPath != "" {
+		if !receivesClones(g) {
 			continue
 		}
 		if g.Match == "" || strings.HasPrefix(repoName, g.Match) {
@@ -168,6 +355,11 @@ func cloneDestFor(profile config.Profile, repoName string) string {
 		}
 	}
 	return profile.BasePaths[0]
+}
+
+// receivesClones reports whether clones can be routed to a group's base_path.
+func receivesClones(g config.Group) bool {
+	return g.BasePath != "" && (g.Match != "" || g.MatchPath == "")
 }
 
 // allSearchPaths returns all unique paths to check when deciding whether a

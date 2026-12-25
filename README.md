@@ -442,7 +442,9 @@ groups:
     # no base_path → falls back to profile base_paths[0]
 ```
 
-Existing repos (detected by the presence of a `.git` directory) are skipped. Up to 8 clones run in parallel.
+Each repo is cloned from its own `code` remote: profile defaults, then the first matching group, then the entry in `repos`. Grove lists each code remote that repos cloned for the profile can resolve to, and takes from it only the repos that do. A group with only `match_path` counts when clones land under that path. A `repos` entry with a different remote `repo` name is cloned under its local `name`. `prefixes`, `exclude_repos` and `exclude_paths` apply to the local name and destination.
+
+Existing repos (detected by the presence of a `.git` directory) are skipped. Up to 8 clones run in parallel. If a remote cannot be listed, a clone fails, or a missing repo with its own `code` entry is not on its remote, the rest still run and `grove clone` exits with a non-zero status.
 
 ## Releasing
 

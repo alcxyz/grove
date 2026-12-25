@@ -1167,10 +1167,9 @@ func TestDetailSelectionFollowsItemAcrossReloads(t *testing.T) {
 // The reload that follows a pull or push must not replace the reason it failed.
 func TestFailedPullAndPushKeepTheirMessage(t *testing.T) {
 	for _, key := range []string{"p", "P"} {
-		m := newTestModel()
-		m.loading = false
-		m.showSplash = false
-		m.repos = []model.Repo{{Name: "app", Path: t.TempDir(), Profile: "test"}}
+		// A repo of its own without a remote: in a plain directory, git would use
+		// a repo around it and could push that one.
+		m := lockTestModel(t)
 		result, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 		if cmd == nil {
 			t.Fatalf("%s started nothing", key)

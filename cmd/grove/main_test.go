@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,5 +31,35 @@ func TestResolveBasePathsNeverReplacesMissingPaths(t *testing.T) {
 	}
 	if len(warnings) != 2 || !strings.Contains(warnings[0], "profile missing: ") || !strings.HasSuffix(warnings[0], missing+`, ""`) {
 		t.Errorf("warnings = %q, want one for each profile that names its skipped paths", warnings)
+	}
+}
+
+// The first start writes the example config and uses it right away. It must not
+// scan directories that may exist, since every repo found is looked up on GitHub.
+func TestExampleConfigScansOnlyPlaceholders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // the home directory on Windows
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if _, err := config.BootstrapXDG(exampleConfig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(config.ConfigPath()); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings, err := config.Load()
+	if err != nil || len(warnings) != 0 || len(cfg.Profiles) == 0 {
+		t.Fatalf("Load = %d profiles, warnings %q, error %v", len(cfg.Profiles), warnings, err)
+	}
+	placeholder := filepath.Join(home, "path", "to") + string(filepath.Separator)
+	for _, p := range cfg.Profiles {
+		if len(p.BasePaths) == 0 {
+			t.Errorf("profile %s has no base paths, so it scans the working directory", p.Name)
+		}
+		for _, path := range append(append([]string{}, p.BasePaths...), p.RepoPaths...) {
+			if !strings.HasPrefix(path, placeholder) {
+				t.Errorf("profile %s scans %s, want a path under %s", p.Name, path, placeholder)
+			}
+		}
 	}
 }

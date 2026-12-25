@@ -1,6 +1,9 @@
 # grove configuration
 # On first run this file is written to $XDG_CONFIG_HOME/grove/config.yaml
 # (default: ~/.config/grove/config.yaml).
+#
+# The paths below are placeholders. Grove asks a forge about every repo it finds
+# in a profile, so set the owner of a profile together with its paths.
 
 # Named profiles — each has its own default forge owner (org or username),
 # one or more repo directories, prefix filters, and groups.
@@ -12,13 +15,13 @@ profiles:
   - name: Personal
     owner: my-github-username
     base_paths:
-      - ~/dev/git/personal
-      - ~/projects
-      - ~/nix
+      - ~/path/to/personal
+      - ~/path/to/projects
+      - ~/path/to/nix
     repo_paths:
-      - ~/somewhere/special-repo
+      - ~/path/to/special-repo
     exclude_paths:
-      - ~/projects/github-only
+      - ~/path/to/projects/github-only
     exclude_repos:
       - archived-repo
     prefixes: []   # empty = no filtering, all local repos are shown
@@ -56,7 +59,7 @@ profiles:
     #       forge: github
     groups:
       - name: nix
-        match_path: ~/nix              # all repos under ~/nix
+        match_path: ~/path/to/nix              # all repos under ~/path/to/nix
       - name: pages
         match: github.io              # repos with "github.io" in the name
 
@@ -69,7 +72,7 @@ profiles:
     owner: my-org
     # auth_mode: gh # GitHub: useful when org policy blocks PATs
     base_paths:
-      - ~/dev/git/my-org
+      - ~/path/to/my-org
     prefixes:
       - service-
       - platform-
@@ -77,10 +80,10 @@ profiles:
     groups:
       - name: Services
         match: service-
-        base_path: ~/dev/git/my-org/services   # clone goes here
+        base_path: ~/path/to/my-org/services   # clone goes here
       - name: Platform
         match: platform-
-        base_path: ~/dev/git/my-org/platform   # clone goes here
+        base_path: ~/path/to/my-org/platform   # clone goes here
       - name: Infra
         match: infra-
         # no base_path → falls back to base_paths[0]
@@ -93,7 +96,7 @@ profiles:
     instance_url: https://dev.azure.com/my-organization
     project: MyProject
     base_paths:
-      - ~/dev/git/azure
+      - ~/path/to/azure
     prefixes: []
 
 # How often (in seconds) the dashboard auto-refreshes in the background.
@@ -106,7 +109,7 @@ screensaver_secs: 300
 # If you prefer the flat format (no "profiles:" key), grove synthesises a
 # single "default" profile from these fields automatically.
 #
-# base_path: ~/dev/git/my-org
+# base_path: ~/path/to/my-org
 # org: my-org
 # prefixes:
 #   - service-

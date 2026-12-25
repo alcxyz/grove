@@ -141,3 +141,64 @@ func TestAllModeGroupsRowsByRowProfileWhenRepoNamesCollide(t *testing.T) {
 		t.Fatalf("groups = %q, %q; want forgejo, github", groups[0].Name, groups[1].Name)
 	}
 }
+
+func TestAllModeDashboardKeepsSameNamedReposUnderTheirProfiles(t *testing.T) {
+	m := Model{
+		activeTab:     tabDashboard,
+		grouped:       true,
+		activeProfile: -1,
+		tabSort:       map[tab]tabSortState{},
+		repos: []model.Repo{
+			{Name: "shared", Path: "/src/personal/shared", Profile: "personal"},
+			{Name: "shared", Path: "/src/oss/shared", Profile: "oss"},
+		},
+	}
+	m.cfg.Profiles = []config.Profile{{Name: "personal"}, {Name: "oss"}}
+
+	groups := m.groupedRepos()
+	if len(groups) != 2 {
+		t.Fatalf("group count = %d, want 2", len(groups))
+	}
+	for i, want := range []string{"personal", "oss"} {
+		g := groups[i]
+		if g.Name != want || g.StartIdx != i || len(g.Repos) != 1 || g.Repos[0].Profile != want {
+			t.Errorf("group %d = %+v, want only the %s repo", i, g, want)
+		}
+	}
+
+	// The cursor is what push and pull act on.
+	m.cursor = 1
+	if r, ok := m.repoAtCursor(); !ok || r.Path != "/src/oss/shared" {
+		t.Errorf("repo at cursor = %+v, want the oss checkout", r)
+	}
+}
+
+func TestPathGroupsKeepSameNamedReposApart(t *testing.T) {
+	m := Model{
+		grouped: true,
+		tabSort: map[tab]tabSortState{},
+		repos: []model.Repo{
+			{Name: "shared", Path: "/src/one/shared", Profile: "dev"},
+			{Name: "shared", Path: "/src/two/shared", Profile: "dev"},
+		},
+		branches: []model.BranchInfo{
+			{Repo: "org/shared", RepoPath: "/src/one/shared", Name: "a", Profile: "dev"},
+			{Repo: "org/shared", RepoPath: "/src/two/shared", Name: "b", Profile: "dev"},
+		},
+	}
+	m.cfg.Profiles = []config.Profile{{Name: "dev", Groups: []config.Group{
+		{Name: "one", MatchPath: "/src/one"},
+		{Name: "two", MatchPath: "/src/two"},
+	}}}
+
+	repos := m.groupedRepos()
+	if len(repos) != 2 || repos[0].Name != "one" || repos[0].Repos[0].Path != "/src/one/shared" ||
+		repos[1].Name != "two" || repos[1].Repos[0].Path != "/src/two/shared" {
+		t.Errorf("repo groups = %+v, want one checkout in each", repos)
+	}
+	branches := m.groupedBranches()
+	if len(branches) != 2 || branches[0].Name != "one" || branches[0].Branches[0].Name != "a" ||
+		branches[1].Name != "two" || branches[1].Branches[0].Name != "b" {
+		t.Errorf("branch groups = %+v, want one branch in each", branches)
+	}
+}

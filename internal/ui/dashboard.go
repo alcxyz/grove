@@ -97,11 +97,11 @@ type RepoGroup struct {
 }
 
 // BuildGroups partitions repos into named groups, sorted by groupOrder.
-func BuildGroups(repos []model.Repo, groupFor func(string) string, groupOrder func(string) int) []RepoGroup {
+func BuildGroups(repos []model.Repo, groupFor func(name, path string) string, groupOrder func(string) int) []RepoGroup {
 	var groups []RepoGroup
 	idx := map[string]int{}
 	for _, r := range repos {
-		name := groupFor(r.Name)
+		name := groupFor(r.Name, r.Path)
 		gi, exists := idx[name]
 		if !exists {
 			gi = len(groups)

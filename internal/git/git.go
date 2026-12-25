@@ -302,10 +302,16 @@ func HeadCommit(path string) (string, error) {
 	return run(path, "rev-parse", "HEAD")
 }
 
-// Checkout switches to the named branch. It gets the network timeout because
-// hooks and LFS smudge filters may download content.
+// Checkout switches to the named branch or commit without losing local files.
+// The "--" keeps git from reading a branch it does not know as a path, which
+// would discard the uncommitted changes there. Git also overwrites ignored
+// files by default, and would take a name such as "-f" for an option. It gets
+// the network timeout because hooks and LFS smudge filters may download content.
 func Checkout(path, branch string) error {
-	_, err := runWithTimeout(networkTimeout, path, "checkout", branch)
+	if strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	_, err := runWithTimeout(networkTimeout, path, "checkout", "--no-overwrite-ignore", branch, "--")
 	return err
 }
 

@@ -75,6 +75,32 @@ func (m Model) profileOrder() func(string) int {
 	}
 }
 
+// profileRepoGroups groups repos by their own profile. Repos in different
+// profiles can share a name, so a lookup by name could show one under the
+// wrong profile.
+func profileRepoGroups(repos []model.Repo, order func(string) int) []ui.RepoGroup {
+	var groups []ui.RepoGroup
+	idx := map[string]int{}
+	for _, r := range repos {
+		gi, ok := idx[r.Profile]
+		if !ok {
+			gi = len(groups)
+			idx[r.Profile] = gi
+			groups = append(groups, ui.RepoGroup{Name: r.Profile})
+		}
+		groups[gi].Repos = append(groups[gi].Repos, r)
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		return order(groups[i].Name) < order(groups[j].Name)
+	})
+	start := 0
+	for i := range groups {
+		groups[i].StartIdx = start
+		start += len(groups[i].Repos)
+	}
+	return groups
+}
+
 func setPRGroupStarts(groups []ui.PRGroup) []ui.PRGroup {
 	start := 0
 	for i := range groups {
@@ -530,46 +556,16 @@ func tabAtXY(x, row, width int) int {
 	return ui.TabHitTest(tabNames, x, row, width)
 }
 
-// repoPathLookup builds a name→path map from the model's repo list.
-func (m Model) repoPathLookup() map[string]string {
-	lk := make(map[string]string, len(m.repos))
-	for _, r := range m.repos {
-		lk[modelRepoKey(r)] = r.Path
-	}
-	return lk
-}
-
-// groupForFunc returns a func(string) string closure that wraps p.GroupFor
-// with path lookup from the model's repo list.
-func (m Model) groupForFunc(p config.Profile) func(string) string {
-	paths := m.repoPathLookup()
-	return func(name string) string {
-		return p.GroupFor(name, paths[repoDataKey(p.Name, name)])
-	}
-}
-
 func (m Model) groupedRepos() []ui.RepoGroup {
 	repos := m.filteredRepos()
 	if !m.grouped {
 		return []ui.RepoGroup{{Name: "", Repos: repos, StartIdx: 0}}
 	}
 	if m.activeProfile == -1 && len(m.cfg.Profiles) > 1 {
-		// "All" mode: group by profile name
-		lookup := make(map[string]string, len(m.repos))
-		for _, r := range m.repos {
-			lookup[r.Name] = r.Profile
-		}
-		po := m.profileOrder()
-		return ui.BuildGroups(repos,
-			func(name string) string {
-				if p, ok := lookup[name]; ok {
-					return p
-				}
-				return "other"
-			}, po)
+		return profileRepoGroups(repos, m.profileOrder())
 	}
 	p := m.activeProfileObj()
-	return ui.BuildGroups(repos, m.groupForFunc(p), p.GroupOrder)
+	return ui.BuildGroups(repos, p.GroupFor, p.GroupOrder)
 }
 
 func (m Model) groupedPRs() []ui.PRGroup {
@@ -581,7 +577,7 @@ func (m Model) groupedPRs() []ui.PRGroup {
 		return profilePRGroups(prs, m.profileOrder())
 	}
 	p := m.activeProfileObj()
-	return ui.BuildPRGroups(prs, m.groupForFunc(p), p.GroupOrder)
+	return ui.BuildPRGroups(prs, p.GroupFor, p.GroupOrder)
 }
 
 func (m Model) groupedBranches() []ui.BranchGroup {
@@ -593,7 +589,7 @@ func (m Model) groupedBranches() []ui.BranchGroup {
 		return profileBranchGroups(branches, m.profileOrder())
 	}
 	p := m.activeProfileObj()
-	return ui.BuildBranchGroups(branches, m.groupForFunc(p), p.GroupOrder)
+	return ui.BuildBranchGroups(branches, p.GroupFor, p.GroupOrder)
 }
 
 func (m Model) groupedRuns() []ui.CIGroup {
@@ -605,7 +601,7 @@ func (m Model) groupedRuns() []ui.CIGroup {
 		return profileCIGroups(runs, m.profileOrder())
 	}
 	p := m.activeProfileObj()
-	return ui.BuildCIGroups(runs, m.groupForFunc(p), p.GroupOrder)
+	return ui.BuildCIGroups(runs, p.GroupFor, p.GroupOrder)
 }
 
 func (m Model) groupedIssues() []ui.IssueGroup {
@@ -617,7 +613,7 @@ func (m Model) groupedIssues() []ui.IssueGroup {
 		return profileIssueGroups(issues, m.profileOrder())
 	}
 	p := m.activeProfileObj()
-	return ui.BuildIssueGroups(issues, m.groupForFunc(p), p.GroupOrder)
+	return ui.BuildIssueGroups(issues, p.GroupFor, p.GroupOrder)
 }
 
 func (m Model) groupedMilestones() []ui.MilestoneGroup {
@@ -629,7 +625,7 @@ func (m Model) groupedMilestones() []ui.MilestoneGroup {
 		return profileMilestoneGroups(milestones, m.profileOrder())
 	}
 	p := m.activeProfileObj()
-	return ui.BuildMilestoneGroups(milestones, m.groupForFunc(p), p.GroupOrder)
+	return ui.BuildMilestoneGroups(milestones, p.GroupFor, p.GroupOrder)
 }
 
 func (m Model) groupedActivity() []ui.CommitGroup {
@@ -641,7 +637,7 @@ func (m Model) groupedActivity() []ui.CommitGroup {
 		return profileCommitGroups(commits, m.profileOrder())
 	}
 	p := m.activeProfileObj()
-	return ui.BuildCommitGroups(commits, m.groupForFunc(p), p.GroupOrder)
+	return ui.BuildCommitGroups(commits, p.GroupFor, p.GroupOrder)
 }
 
 // blockHighlightValue returns the match string for the current highlight field

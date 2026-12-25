@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -683,12 +684,25 @@ func (f *ForgejoProvider) cloneURL(owner, name string) string {
 	case "ssh":
 		host := f.sshHost
 		if host == "" {
-			host = strings.TrimPrefix(strings.TrimPrefix(f.baseURL, "https://"), "http://")
+			host = instanceHost(f.baseURL)
 		}
 		return fmt.Sprintf("git@%s:%s/%s.git", host, owner, name)
 	default:
 		return fmt.Sprintf("%s/%s/%s.git", f.baseURL, owner, name)
 	}
+}
+
+// instanceHost returns the host of an instance URL without its port or path,
+// which belong to the web server, not to SSH.
+func instanceHost(baseURL string) string {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" {
+		return baseURL
+	}
+	if port := u.Port(); port != "" {
+		return strings.TrimSuffix(u.Host, ":"+port)
+	}
+	return u.Host
 }
 
 func (f *ForgejoProvider) RepoURL(owner, repo string) string {

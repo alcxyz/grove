@@ -47,6 +47,18 @@ func TestForgejoCloneURLFallsBackToInstanceHost(t *testing.T) {
 	}
 }
 
+func TestForgejoSSHCloneURLDropsWebPortAndPath(t *testing.T) {
+	for _, instance := range []string{"https://git.example.com:3000", "http://git.example.com:3000/forge/"} {
+		provider, err := NewForgejoProvider(ProviderConfig{Forge: "forgejo", InstanceURL: instance, CloneProto: "ssh"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := provider.cloneURL("team", "repo"), "git@git.example.com:team/repo.git"; got != want {
+			t.Errorf("cloneURL() for %s = %q, want %q", instance, got, want)
+		}
+	}
+}
+
 func TestForgejoTeaAuthModeUsesTeaAPI(t *testing.T) {
 	dir := t.TempDir()
 	argsPath := filepath.Join(dir, "args")

@@ -35,11 +35,11 @@ func repoShortName(full string) string {
 	return full
 }
 
-func BuildPRGroups(prs []model.PR, groupFor func(string) string, groupOrder func(string) int) []PRGroup {
+func BuildPRGroups(prs []model.PR, groupFor func(name, path string) string, groupOrder func(string) int) []PRGroup {
 	var groups []PRGroup
 	idx := map[string]int{}
 	for _, pr := range prs {
-		gname := groupFor(repoShortName(pr.Repo))
+		gname := groupFor(repoShortName(pr.Repo), pr.RepoPath)
 		gi, exists := idx[gname]
 		if !exists {
 			gi = len(groups)
@@ -59,11 +59,11 @@ func BuildPRGroups(prs []model.PR, groupFor func(string) string, groupOrder func
 	return groups
 }
 
-func BuildBranchGroups(branches []model.BranchInfo, groupFor func(string) string, groupOrder func(string) int) []BranchGroup {
+func BuildBranchGroups(branches []model.BranchInfo, groupFor func(name, path string) string, groupOrder func(string) int) []BranchGroup {
 	var groups []BranchGroup
 	idx := map[string]int{}
 	for _, br := range branches {
-		gname := groupFor(repoShortName(br.Repo))
+		gname := groupFor(repoShortName(br.Repo), br.RepoPath)
 		gi, exists := idx[gname]
 		if !exists {
 			gi = len(groups)
@@ -83,11 +83,11 @@ func BuildBranchGroups(branches []model.BranchInfo, groupFor func(string) string
 	return groups
 }
 
-func BuildCommitGroups(commits []model.Commit, groupFor func(string) string, groupOrder func(string) int) []CommitGroup {
+func BuildCommitGroups(commits []model.Commit, groupFor func(name, path string) string, groupOrder func(string) int) []CommitGroup {
 	var groups []CommitGroup
 	idx := map[string]int{}
 	for _, c := range commits {
-		gname := groupFor(c.Repo)
+		gname := groupFor(c.Repo, c.RepoPath)
 		gi, exists := idx[gname]
 		if !exists {
 			gi = len(groups)
@@ -299,11 +299,11 @@ type CIGroup struct {
 	StartIdx int
 }
 
-func BuildCIGroups(runs []model.WorkflowRun, groupFor func(string) string, groupOrder func(string) int) []CIGroup {
+func BuildCIGroups(runs []model.WorkflowRun, groupFor func(name, path string) string, groupOrder func(string) int) []CIGroup {
 	var groups []CIGroup
 	idx := map[string]int{}
 	for _, r := range runs {
-		gname := groupFor(repoShortName(r.Repo))
+		gname := groupFor(repoShortName(r.Repo), r.RepoPath)
 		gi, exists := idx[gname]
 		if !exists {
 			gi = len(groups)
@@ -375,11 +375,11 @@ type IssueGroup struct {
 	StartIdx int
 }
 
-func BuildIssueGroups(issues []model.Issue, groupFor func(string) string, groupOrder func(string) int) []IssueGroup {
+func BuildIssueGroups(issues []model.Issue, groupFor func(name, path string) string, groupOrder func(string) int) []IssueGroup {
 	var groups []IssueGroup
 	idx := map[string]int{}
 	for _, iss := range issues {
-		gname := groupFor(repoShortName(iss.Repo))
+		gname := groupFor(repoShortName(iss.Repo), iss.RepoPath)
 		gi, exists := idx[gname]
 		if !exists {
 			gi = len(groups)
@@ -451,11 +451,11 @@ type MilestoneGroup struct {
 	StartIdx   int
 }
 
-func BuildMilestoneGroups(milestones []model.Milestone, groupFor func(string) string, groupOrder func(string) int) []MilestoneGroup {
+func BuildMilestoneGroups(milestones []model.Milestone, groupFor func(name, path string) string, groupOrder func(string) int) []MilestoneGroup {
 	var groups []MilestoneGroup
 	idx := map[string]int{}
 	for _, ms := range milestones {
-		gname := groupFor(repoShortName(ms.Repo))
+		gname := groupFor(repoShortName(ms.Repo), ms.RepoPath)
 		gi, exists := idx[gname]
 		if !exists {
 			gi = len(groups)

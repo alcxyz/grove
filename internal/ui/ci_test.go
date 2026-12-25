@@ -167,7 +167,7 @@ func TestBuildCIGroups(t *testing.T) {
 		{Repo: "org/svc-worker", WorkflowName: "ci"},
 		{Repo: "org/infra-vpc", WorkflowName: "ci"},
 	}
-	groupFor := func(name string) string {
+	groupFor := func(name, _ string) string {
 		if strings.HasPrefix(name, "svc-") {
 			return "Services"
 		}

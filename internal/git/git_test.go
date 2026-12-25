@@ -211,3 +211,93 @@ func TestCurrentBranchWithSameNamedTag(t *testing.T) {
 		t.Fatalf("detached CurrentBranch = %q, %v; want HEAD", got, err)
 	}
 }
+
+// A branch listed by the forge may not be fetched yet. When a directory has
+// the same name, git would otherwise restore that directory from the index.
+func TestCheckoutNeverTreatsABranchAsAPath(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote")
+	local := filepath.Join(root, "local")
+	gitCmd(t, root, "init", "-b", "main", remote)
+	gitCmd(t, remote, "config", "user.email", "grove@example.test")
+	gitCmd(t, remote, "config", "user.name", "Grove Test")
+	if err := os.Mkdir(filepath.Join(remote, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remote, "docs", "guide.md"), []byte("committed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, remote, "add", ".")
+	gitCmd(t, remote, "commit", "-m", "initial")
+	gitCmd(t, remote, "branch", "feature")
+	gitCmd(t, root, "clone", remote, local)
+	gitCmd(t, remote, "branch", "docs")
+
+	guide := filepath.Join(local, "docs", "guide.md")
+	if err := os.WriteFile(guide, []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Checkout(local, "docs"); err == nil {
+		t.Error("Checkout of an unfetched branch succeeded, want an error")
+	}
+	if got, err := os.ReadFile(guide); err != nil || string(got) != "uncommitted\n" {
+		t.Fatalf("guide.md = %q, %v; the uncommitted edit is gone", got, err)
+	}
+
+	if err := Checkout(local, "feature"); err != nil {
+		t.Fatalf("Checkout of a branch that is only on the remote: %v", err)
+	}
+	if got := gitCmd(t, local, "rev-parse", "--abbrev-ref", "feature@{upstream}"); got != "origin/feature" {
+		t.Errorf("upstream = %q, want origin/feature", got)
+	}
+	commit := gitCmd(t, local, "rev-parse", "HEAD")
+	if err := Checkout(local, commit); err != nil {
+		t.Fatalf("Checkout of a commit: %v", err)
+	}
+	if got := gitCmd(t, local, "rev-parse", "--abbrev-ref", "HEAD"); got != "HEAD" {
+		t.Errorf("HEAD = %q, want a detached HEAD", got)
+	}
+}
+
+func TestCheckoutKeepsLocalFiles(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote")
+	local := filepath.Join(root, "local")
+	write := func(dir, name, content string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitCmd(t, root, "init", "-b", "main", remote)
+	gitCmd(t, remote, "config", "user.email", "grove@example.test")
+	gitCmd(t, remote, "config", "user.name", "Grove Test")
+	write(remote, "README.md", "committed\n")
+	write(remote, ".gitignore", "config/\n")
+	gitCmd(t, remote, "add", ".")
+	gitCmd(t, remote, "commit", "-m", "initial")
+	gitCmd(t, remote, "update-ref", "refs/heads/-f", "HEAD")
+	gitCmd(t, remote, "checkout", "-b", "config")
+	write(remote, "config/local.yml", "tracked\n")
+	gitCmd(t, remote, "add", "-f", ".")
+	gitCmd(t, remote, "commit", "-m", "track the config")
+	gitCmd(t, remote, "checkout", "main")
+	gitCmd(t, root, "clone", remote, local)
+
+	write(local, "README.md", "uncommitted\n")
+	write(local, "config/local.yml", "mine\n")
+	for _, branch := range []string{"-f", "config"} {
+		if err := Checkout(local, branch); err == nil {
+			t.Errorf("Checkout(%q) succeeded, want an error", branch)
+		}
+		for name, want := range map[string]string{"README.md": "uncommitted\n", "config/local.yml": "mine\n"} {
+			if got, err := os.ReadFile(filepath.Join(local, name)); err != nil || string(got) != want {
+				t.Errorf("after Checkout(%q): %s = %q, %v; want the local content", branch, name, got, err)
+			}
+		}
+	}
+}

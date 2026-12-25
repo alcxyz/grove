@@ -462,6 +462,9 @@ Feature pull requests target `dev`. To publish a new version:
    `main`.
 5. Set the next development version on `dev`, such as `0.10.1-dev`.
 
+If publishing fails after the tag exists, rerun the Release job. See
+[Incomplete releases](CONTRIBUTING.md#incomplete-releases).
+
 The promotion policy rejects feature branches, fork branches named `dev`,
 missing version bumps, and reused release tags. GitHub is Grove's source of
 truth for branches, pull requests, CI, and releases. Secondary mirrors copy

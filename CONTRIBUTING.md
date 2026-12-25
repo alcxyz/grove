@@ -86,6 +86,15 @@ To cut a release:
 
 This builds binaries for linux/darwin x amd64/arm64, creates a GitHub release with changelog, updates the cask in the [Homebrew tap](https://github.com/alcxyz/homebrew-tap), and publishes to the [AUR](https://aur.archlinux.org/packages/grove-tui-bin) (`grove-tui-bin`).
 
+### Incomplete releases
+
+If publishing fails after CI has pushed the tag, rerun the failed Release job:
+
+- If the GitHub release is not public yet, the rerun deletes the draft the failed run left behind and publishes the same version. A rerun uses the original commit, so if the fix needs a new commit, release the next patch version instead and add the unpublished version's changes to its release notes
+- If it is public but the Homebrew cask or AUR package lacks the version, the rerun fails and names what is missing. Fix the cause on `dev` and release the next patch version, which publishes every channel again
+
+Never move the tag or replace published files.
+
 ### Version numbering
 
 Follow [semver](https://semver.org/):

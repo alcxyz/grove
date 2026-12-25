@@ -1,7 +1,7 @@
 # ADR-008: Release pipeline structure
 
 **Status:** Accepted
-**Date:** 2026-04-29 (revised 2026-09-23, 2026-10-21)
+**Date:** 2026-04-29 (revised 2026-09-23, 2026-10-21, 2026-12-25)
 **Applies to:** `.github/workflows/ci.yml`, `.goreleaser.yaml`, `flake.nix`
 
 ## Context
@@ -40,6 +40,18 @@ GitHub App, which can only write that repository's contents, instead of reading
 a long-lived personal access token. The AUR package uses the shared `AUR_KEY`
 secret. The other released Go applications follow the same channel setup.
 
+`scripts/plan-release.sh` decides whether a `main` run publishes. A new version
+is tagged and published. When the version's tag is already on the same commit
+but its GitHub Release is not public, a rerun deletes the workflow's own
+leftover draft and publishes that version. GoReleaser publishes the release only
+after every upload has finished, so this replaces nothing public. A rerun uses
+the original commit, so a fix that needs a new commit also needs the next patch
+version. Once the release is public its files never change: if the Homebrew cask
+or AUR package lacks the version, the run fails and the next patch version is
+released instead. A version older than the newest release tag is never
+published. The tag is never moved. Release jobs on `main` run one at a time, so
+a rerun cannot overtake a newer version.
+
 ADR-011 identifies GitHub as Grove's integration authority. The `main` push
 auto-tag flow therefore runs against the same protected history that passed the
 promotion checks.
@@ -50,6 +62,12 @@ promotion checks.
 installation adds about a minute to the release job even when the hash has not
 changed. Rejected so Nix validation remains independently visible while branch
 protection can still require it before promotion.
+
+**Completing a public release under the same tag**: rerunning GoReleaser
+rebuilds the archives with different checksums, so it fails on the files already
+uploaded unless it is allowed to replace them. Publishing only the missing
+packages from the original archives would need custom steps that only a real
+release can fully test. Rejected for a new patch version.
 
 **Homebrew formulas (`brews`)**: GoReleaser deprecated its generated binary
 formulas in favour of casks, and `goreleaser check` rejects them. Rejected for
@@ -74,5 +92,8 @@ access beyond the tap. Rejected for one App scoped to the tap's contents.
 - CI requires the `DeterminateSystems/nix-installer-action` in the Nix job, adding ~30s of setup time.
 - A Nix failure blocks a promotion before release. The post-merge run verifies
   the exact released commit without trying to push through branch protection.
+- A failed release stays visible until a rerun completes it or a later version
+  replaces it. It costs a version number once its GitHub Release is public or when
+  the fix needs a new commit.
 - `main` cannot accept a feature branch or an unchanged/reused release version
   when its required protection checks are enabled.

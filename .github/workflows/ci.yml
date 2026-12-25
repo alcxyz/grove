@@ -59,12 +59,18 @@ jobs:
       - name: Test
         run: go test -race ./...
 
-      - name: Test promotion policy
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Test release scripts
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          scripts/plan-release_test.sh
 
   release:
     name: Release
     needs: [promotion, check]
+    # One release at a time, so a slow rerun cannot finish after a newer version and downgrade the packages.
+    concurrency:
+      group: release-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: false
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
@@ -151,24 +157,16 @@ jobs:
         env:
           AUR_KEY_CONTENT: ${{ secrets.AUR_KEY }}
 
-      - name: Auto-tag release
-        id: tag
+      - name: Plan release
+        id: plan
+        # Tags a new version, and resumes a tagged version whose release was never published.
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          VERSION="v$(cat VERSION)"
-          if git tag -l "$VERSION" | grep -q . || git ls-remote --tags origin "$VERSION" | grep -q .; then
-            echo "Tag $VERSION already exists, skipping."
-            echo "created=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "Creating tag $VERSION"
-            git tag "$VERSION"
-            git push origin "$VERSION"
-            echo "created=true" >> "$GITHUB_OUTPUT"
-            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          fi
+        run: scripts/plan-release.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run GoReleaser
-        if: steps.tag.outputs.created == 'true'
+        if: steps.plan.outputs.publish == 'true'
         uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"

@@ -249,6 +249,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		go cache.SaveMilestones(m.cacheDir, m.cacheKey, msg.milestones) //nolint:errcheck
 
 	case detailLoadedMsg:
+		if msg.seq != m.viewSeq {
+			// Another detail pane or diff has been requested since.
+			return m, nil
+		}
+		m.viewPending = false
 		m.detailCommits = msg.commits
 		m.detailPRs = msg.prs
 		m.detailIssues = msg.issues
@@ -262,12 +267,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusMsg = "Detail loaded"
 
 	case diffLoadedMsg:
+		if msg.seq != m.viewSeq {
+			return m, nil
+		}
+		m.viewPending = false
 		m.diffContent = msg.content
-		m.diffRepo = msg.repo
-		m.diffHash = msg.hash
 		m.diffPreColored = msg.preColored
 		m.loading = false
-		m.statusMsg = fmt.Sprintf("%s/%s", msg.repo, msg.hash)
+		m.statusMsg = fmt.Sprintf("%s/%s", m.diffRepo, m.diffHash)
 
 	case versionCheckMsg:
 		m.latestVersion = msg.latest
@@ -506,25 +513,90 @@ func (m Model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// startDetail opens the detail pane for repo and requests its data. The previous
+// pane's data is cleared, so it is never shown or acted on under repo's name.
+func (m *Model) startDetail(repo model.Repo) tea.Cmd {
+	profile, ok := profileByName(m.cfg.Profiles, repo.Profile)
+	if !ok {
+		m.statusMsg = "profile not found"
+		return nil
+	}
+	m.showDetail = true
+	m.detailRepo = repo
+	m.detailCommits = nil
+	m.detailPRs = nil
+	m.detailIssues = nil
+	m.detailBranches = nil
+	m.detailStats = model.RepoStats{}
+	m.detailItems = nil
+	m.detailCursor = 0
+	m.detailScroll = 0
+	m.loading = true
+	m.statusMsg = fmt.Sprintf("Loading %s details…", repo.Name)
+	return loadDetail(repo, profile, m.providers, m.nextView())
+}
+
+// startDiff opens the diff view for c and requests its content, clearing the
+// previous diff.
+func (m *Model) startDiff(c model.Commit) tea.Cmd {
+	m.showDiff = true
+	m.diffRepo = c.Repo
+	m.diffHash = c.Hash
+	m.diffContent = ""
+	m.diffPreColored = false
+	m.diffScroll = 0
+	m.loading = true
+	m.statusMsg = fmt.Sprintf("Loading diff %s…", c.Hash)
+	return loadDiff(c.RepoPath, c.Hash, m.width, m.nextView())
+}
+
+// nextView numbers a detail or diff request, so the response to an earlier one
+// is recognised as obsolete.
+func (m *Model) nextView() int {
+	m.viewSeq++
+	m.viewPending = true
+	return m.viewSeq
+}
+
+// openAtCursor opens the in-app view for the selected row: the diff on the
+// Activity tab, the repo's detail pane on every other tab.
+func (m Model) openAtCursor() (tea.Model, tea.Cmd) {
+	if m.activeTab == tabActivity {
+		c, ok := m.commitAtCursor()
+		if !ok {
+			return m, nil
+		}
+		cmd := m.startDiff(c)
+		return m, cmd
+	}
+	if m.cursor >= m.listLen() {
+		return m, nil
+	}
+	repo, ok := m.repoForDetailNav(m.cursor)
+	if !ok {
+		m.statusMsg = "local checkout not loaded"
+		return m, nil
+	}
+	cmd := m.startDetail(repo)
+	return m, cmd
+}
+
 // handleDiffKey handles key input when the diff view is active.
 // The caller is responsible for checking isTabNav before calling this method.
 func (m Model) handleDiffKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
-	if m.loading && key != "esc" && key != "backspace" && key != "q" {
+	if (m.loading || m.viewPending) && key != "esc" && key != "backspace" && key != "q" {
 		m.statusMsg = "loading, please wait…"
 		return m, nil
 	}
 
-	// loadCommitAt fetches the diff for cursor c (grouped-order index)
-	// and resets diffScroll so the new diff starts at the top.
+	// loadCommitAt fetches the diff for cursor c (grouped-order index).
 	loadCommitAt := func(c int) (Model, tea.Cmd) {
 		m.cursor = c
 		if cm, ok := m.commitAtCursor(); ok {
-			m.diffScroll = 0
-			m.loading = true
-			m.statusMsg = fmt.Sprintf("Loading diff %s…", cm.Hash)
-			return m, loadDiff(cm.RepoPath, cm.Repo, cm.Hash, m.width)
+			cmd := m.startDiff(cm)
+			return m, cmd
 		}
 		return m, nil
 	}
@@ -614,7 +686,7 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
 	// While data is loading, acknowledge input but don't act on it.
-	if m.loading && key != "esc" && key != "backspace" && key != "q" {
+	if (m.loading || m.viewPending) && key != "esc" && key != "backspace" && key != "q" {
 		m.statusMsg = "loading, please wait…"
 		return m, nil
 	}
@@ -624,17 +696,9 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// items of the tab that opened the detail, not always Dashboard repos.
 	loadAt := func(c int) (Model, tea.Cmd) {
 		if repo, ok := m.repoForDetailNav(c); ok {
-			profile, ok := profileByName(m.cfg.Profiles, repo.Profile)
-			if !ok {
-				m.statusMsg = "profile not found"
-				return m, nil
-			}
 			m.cursor = c
-			m.detailRepo = repo
-			m.detailScroll = 0
-			m.loading = true
-			m.statusMsg = fmt.Sprintf("Loading %s…", repo.Name)
-			return m, loadDetail(repo, profile, m.providers)
+			cmd := m.startDetail(repo)
+			return m, cmd
 		}
 		return m, nil
 	}
@@ -770,21 +834,21 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "[":
 		// Skip to prev item with a different repo.
-		cur := m.detailRepo.Name
+		cur := m.detailRepo.Path
 		for m.cursor > 0 {
 			m.cursor--
-			if r, ok := m.repoForDetailNav(m.cursor); ok && r.Name != cur {
+			if r, ok := m.repoForDetailNav(m.cursor); ok && r.Path != cur {
 				return loadAt(m.cursor)
 			}
 		}
 		return loadAt(m.cursor)
 	case "]":
 		// Skip to next item with a different repo.
-		cur := m.detailRepo.Name
+		cur := m.detailRepo.Path
 		ll := m.listLen() - 1
 		for m.cursor < ll {
 			m.cursor++
-			if r, ok := m.repoForDetailNav(m.cursor); ok && r.Name != cur {
+			if r, ok := m.repoForDetailNav(m.cursor); ok && r.Path != cur {
 				return loadAt(m.cursor)
 			}
 		}
@@ -876,65 +940,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "1", "2", "3", "4", "5", "6", "7":
 		return m.switchTab(tab(key[0] - '1'))
 	case "enter":
-		// enter = open in-app view: detail pane (tabs 1-4), diff (tab 5).
-		openDetail := func(repo model.Repo) (Model, tea.Cmd) {
-			profile, ok := profileByName(m.cfg.Profiles, repo.Profile)
-			if !ok {
-				m.statusMsg = "profile not found"
-				return m, nil
-			}
-			m.showDetail = true
-			m.detailRepo = repo
-			m.detailScroll = 0
-			m.loading = true
-			m.statusMsg = fmt.Sprintf("Loading %s details…", repo.Name)
-			return m, loadDetail(repo, profile, m.providers)
-		}
-		switch m.activeTab {
-		case tabDashboard:
-			if r, ok := m.repoAtCursor(); ok {
-				return openDetail(r)
-			}
-		case tabPRs:
-			if pr, ok := m.prAtCursor(); ok {
-				if repo, ok := m.repoByRow(pr.Repo, pr.Profile, pr.RepoPath); ok {
-					return openDetail(repo)
-				}
-			}
-		case tabBranches:
-			if br, ok := m.branchAtCursor(); ok {
-				if repo, ok := m.repoByRow(br.Repo, br.Profile, br.RepoPath); ok {
-					return openDetail(repo)
-				}
-			}
-		case tabActivity:
-			if c, ok := m.commitAtCursor(); ok {
-				m.showDiff = true
-				m.diffContent = ""
-				m.diffScroll = 0
-				m.loading = true
-				m.statusMsg = fmt.Sprintf("Loading diff %s…", c.Hash)
-				return m, loadDiff(c.RepoPath, c.Repo, c.Hash, m.width)
-			}
-		case tabCI:
-			if r, ok := m.runAtCursor(); ok {
-				if repo, ok := m.repoByRow(r.Repo, r.Profile, r.RepoPath); ok {
-					return openDetail(repo)
-				}
-			}
-		case tabIssues:
-			if iss, ok := m.issueAtCursor(); ok {
-				if repo, ok := m.repoByRow(iss.Repo, iss.Profile, iss.RepoPath); ok {
-					return openDetail(repo)
-				}
-			}
-		case tabMilestones:
-			if ms, ok := m.milestoneAtCursor(); ok {
-				if repo, ok := m.repoByRow(ms.Repo, ms.Profile, ms.RepoPath); ok {
-					return openDetail(repo)
-				}
-			}
-		}
+		return m.openAtCursor()
 	case "r":
 		if m.activeTab == tabDashboard {
 			m.loading = true
@@ -1378,65 +1384,7 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			now := time.Now()
 			if msg.Y == m.lastClickY && now.Sub(m.lastClickAt) < 500*time.Millisecond {
 				m.lastClickAt = time.Time{}
-				// synthesise enter — same semantics as the keyboard handler
-				dblOpenDetail := func(repo model.Repo) (Model, tea.Cmd) {
-					profile, ok := profileByName(m.cfg.Profiles, repo.Profile)
-					if !ok {
-						m.statusMsg = "profile not found"
-						return m, nil
-					}
-					m.showDetail = true
-					m.detailRepo = repo
-					m.detailScroll = 0
-					m.loading = true
-					m.statusMsg = fmt.Sprintf("Loading %s details…", repo.Name)
-					return m, loadDetail(repo, profile, m.providers)
-				}
-				switch m.activeTab {
-				case tabDashboard:
-					if r, ok := m.repoAtCursor(); ok {
-						return dblOpenDetail(r)
-					}
-				case tabPRs:
-					if pr, ok := m.prAtCursor(); ok {
-						if repo, ok := m.repoByRow(pr.Repo, pr.Profile, pr.RepoPath); ok {
-							return dblOpenDetail(repo)
-						}
-					}
-				case tabBranches:
-					if br, ok := m.branchAtCursor(); ok {
-						if repo, ok := m.repoByRow(br.Repo, br.Profile, br.RepoPath); ok {
-							return dblOpenDetail(repo)
-						}
-					}
-				case tabActivity:
-					if c, ok := m.commitAtCursor(); ok {
-						m.showDiff = true
-						m.diffContent = ""
-						m.diffScroll = 0
-						m.loading = true
-						m.statusMsg = fmt.Sprintf("Loading diff %s…", c.Hash)
-						return m, loadDiff(c.RepoPath, c.Repo, c.Hash, m.width)
-					}
-				case tabCI:
-					if r, ok := m.runAtCursor(); ok {
-						if repo, ok := m.repoByRow(r.Repo, r.Profile, r.RepoPath); ok {
-							return dblOpenDetail(repo)
-						}
-					}
-				case tabIssues:
-					if iss, ok := m.issueAtCursor(); ok {
-						if repo, ok := m.repoByRow(iss.Repo, iss.Profile, iss.RepoPath); ok {
-							return dblOpenDetail(repo)
-						}
-					}
-				case tabMilestones:
-					if ms, ok := m.milestoneAtCursor(); ok {
-						if repo, ok := m.repoByRow(ms.Repo, ms.Profile, ms.RepoPath); ok {
-							return dblOpenDetail(repo)
-						}
-					}
-				}
+				return m.openAtCursor()
 			} else {
 				m.lastClickY = msg.Y
 				m.lastClickAt = now

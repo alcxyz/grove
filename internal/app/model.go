@@ -161,6 +161,12 @@ type Model struct {
 	// Per-tab sort: field ("date"|"author"|"subject"|"") + direction
 	tabSort map[tab]tabSortState
 
+	// Detail pane and diff requests share one sequence, since only one of the
+	// two is open at a time. viewSeq is the latest request, and viewPending
+	// reports whether its response is still outstanding.
+	viewSeq     int
+	viewPending bool
+
 	// Detail pane
 	showDetail     bool
 	detailRepo     model.Repo // the repo currently shown in detail
@@ -259,6 +265,7 @@ type browserResultMsg string
 type tickMsg time.Time
 
 type detailLoadedMsg struct {
+	seq      int
 	commits  []model.Commit
 	prs      []model.PR
 	issues   []model.Issue
@@ -267,9 +274,8 @@ type detailLoadedMsg struct {
 }
 
 type diffLoadedMsg struct {
+	seq        int
 	content    string
-	repo       string
-	hash       string
 	preColored bool
 }
 

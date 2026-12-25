@@ -503,7 +503,7 @@ func loadMilestones(profiles []config.Profile, providers map[string]forge.Provid
 	}
 }
 
-func loadDetail(repo model.Repo, profile config.Profile, providers map[string]forge.Provider) tea.Cmd {
+func loadDetail(repo model.Repo, profile config.Profile, providers map[string]forge.Provider, seq int) tea.Cmd {
 	return func() tea.Msg {
 		var wg sync.WaitGroup
 		var commits []model.Commit
@@ -565,7 +565,7 @@ func loadDetail(repo model.Repo, profile config.Profile, providers map[string]fo
 		}()
 		wg.Wait()
 
-		return detailLoadedMsg{commits: commits, prs: prs, issues: issues, branches: branches, stats: stats}
+		return detailLoadedMsg{seq: seq, commits: commits, prs: prs, issues: issues, branches: branches, stats: stats}
 	}
 }
 
@@ -819,13 +819,13 @@ func launchDiffnav(repoPath, hash string) tea.Cmd {
 	})
 }
 
-func loadDiff(repoPath, repoName, hash string, width int) tea.Cmd {
+func loadDiff(repoPath, hash string, width, seq int) tea.Cmd {
 	return func() tea.Msg {
 		content, preColored, err := gitpkg.CommitDiffFormatted(repoPath, hash, width)
 		if err != nil {
 			content = fmt.Sprintf("error running git show: %v", err)
 		}
-		return diffLoadedMsg{content: content, repo: repoName, hash: hash, preColored: preColored}
+		return diffLoadedMsg{seq: seq, content: content, preColored: preColored}
 	}
 }
 

@@ -561,6 +561,118 @@ func TestRepoByRowUsesPathAndProfileBeforeBareName(t *testing.T) {
 	if got, ok := m.repoByRow("alcxyz/shared", "missing", ""); !ok || got.Profile != "forgejo" {
 		t.Fatalf("repoByRow fallback = (%+v, %v), want first bare-name match", got, ok)
 	}
+	if got, ok := m.repoByRow("alcxyz/shared", "github", "/tmp/moved/shared"); ok {
+		t.Fatalf("repoByRow with an unknown path = %+v, want no match", got)
+	}
+}
+
+// A cached row whose checkout is gone must not act on a same-named repo.
+func TestUnknownCheckoutPathSelectsNoRepo(t *testing.T) {
+	m := newTestModel()
+	m.loading = false
+	m.grouped = false
+	m.activeTab = tabPRs
+	m.repos = []model.Repo{{Name: "shared", Path: "/tmp/a/shared", Profile: "test"}}
+	m.prs = []model.PR{{Repo: "org/shared", RepoPath: "/tmp/b/shared", Number: 1, Profile: "test"}}
+
+	if path := m.repoPathAtCursor(); path != "" {
+		t.Errorf("repoPathAtCursor = %q, want none", path)
+	}
+	m, cmd := sendSpecialKey(m, tea.KeyEnter)
+	if m.showDetail || cmd != nil {
+		t.Error("enter opened a detail pane for another checkout")
+	}
+	if m.statusMsg != "local checkout not loaded" {
+		t.Errorf("statusMsg = %q", m.statusMsg)
+	}
+}
+
+func TestDetailIgnoresObsoleteResponse(t *testing.T) {
+	m := newTestModel()
+	m.loading = false
+	m.grouped = false
+	m.repos = []model.Repo{
+		{Name: "one", Path: "/tmp/one", Profile: "test"},
+		{Name: "two", Path: "/tmp/two", Profile: "test"},
+	}
+
+	m, _ = sendSpecialKey(m, tea.KeyEnter)
+	first := m.viewSeq
+	m, _ = sendSpecialKey(m, tea.KeyEsc)
+	m = sendKey(m, "j")
+	m, _ = sendSpecialKey(m, tea.KeyEnter)
+	if m.detailRepo.Name != "two" {
+		t.Fatalf("detailRepo = %q, want two", m.detailRepo.Name)
+	}
+
+	result, _ := m.Update(detailLoadedMsg{seq: first, commits: []model.Commit{{Hash: "aaa", Repo: "one"}}})
+	m = result.(Model)
+	if len(m.detailCommits) != 0 || !m.loading || !m.viewPending {
+		t.Fatalf("obsolete response applied: commits=%v loading=%v pending=%v", m.detailCommits, m.loading, m.viewPending)
+	}
+
+	result, _ = m.Update(detailLoadedMsg{seq: m.viewSeq, commits: []model.Commit{{Hash: "bbb", Repo: "two"}}})
+	m = result.(Model)
+	if len(m.detailCommits) != 1 || m.detailCommits[0].Hash != "bbb" || m.loading || m.viewPending {
+		t.Fatalf("current response not applied: commits=%v loading=%v pending=%v", m.detailCommits, m.loading, m.viewPending)
+	}
+
+	// Moving to the other repo drops this one's data at once.
+	m = sendKey(m, "[")
+	if m.detailRepo.Name != "one" || len(m.detailCommits) != 0 || len(m.detailItems) != 0 {
+		t.Fatalf("previous repo's data kept for %q: commits=%v items=%v", m.detailRepo.Name, m.detailCommits, m.detailItems)
+	}
+}
+
+func TestDetailNavigationSeparatesSameNamedCheckouts(t *testing.T) {
+	m := newTestModel()
+	m.loading = false
+	m.grouped = false
+	m.repos = []model.Repo{
+		{Name: "shared", Path: "/tmp/a/shared", Profile: "test"},
+		{Name: "shared", Path: "/tmp/b/shared", Profile: "test"},
+	}
+	m, _ = sendSpecialKey(m, tea.KeyEnter)
+	result, _ := m.Update(detailLoadedMsg{seq: m.viewSeq})
+	m = sendKey(result.(Model), "]")
+	if m.detailRepo.Path != "/tmp/b/shared" {
+		t.Errorf("detail path = %q, want /tmp/b/shared", m.detailRepo.Path)
+	}
+}
+
+func TestDiffIgnoresObsoleteResponse(t *testing.T) {
+	m := newTestModel()
+	m.loading = false
+	m.grouped = false
+	m.activeTab = tabActivity
+	m.activity = []model.Commit{
+		{Repo: "one", RepoPath: "/tmp/one", Hash: "aaa", Profile: "test"},
+		{Repo: "two", RepoPath: "/tmp/two", Hash: "bbb", Profile: "test"},
+	}
+
+	m, _ = sendSpecialKey(m, tea.KeyEnter)
+	first := m.viewSeq
+	m, _ = sendSpecialKey(m, tea.KeyEsc)
+	m = sendKey(m, "j")
+	m, _ = sendSpecialKey(m, tea.KeyEnter)
+
+	result, _ := m.Update(diffLoadedMsg{seq: first, content: "old"})
+	m = result.(Model)
+	if m.diffContent != "" || m.diffRepo != "two" || m.diffHash != "bbb" {
+		t.Fatalf("obsolete diff applied: %q for %s/%s", m.diffContent, m.diffRepo, m.diffHash)
+	}
+	// Another load finishing does not end the wait for the diff.
+	result, _ = m.Update(prsLoadedMsg{})
+	m = sendKey(result.(Model), "[")
+	if m.diffHash != "bbb" {
+		t.Fatalf("diff keys were accepted while the diff was loading")
+	}
+
+	result, _ = m.Update(diffLoadedMsg{seq: m.viewSeq, content: "new"})
+	m = result.(Model)
+	if m.diffContent != "new" || m.viewPending {
+		t.Fatalf("current diff not applied: %q pending=%v", m.diffContent, m.viewPending)
+	}
 }
 
 // ── Splash overlay ───────────────────────────────────────────────────────

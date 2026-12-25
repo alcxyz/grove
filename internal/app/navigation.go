@@ -1047,6 +1047,9 @@ func (m Model) repoByName(baseName string) (model.Repo, bool) {
 	return model.Repo{}, false
 }
 
+// repoByRow returns the repo a row belongs to. A row that names its checkout
+// matches only that checkout, never another repo with the same name. Rows
+// without a path match by profile and name, then by name alone.
 func (m Model) repoByRow(repo, profile, repoPath string) (model.Repo, bool) {
 	if repoPath != "" {
 		for _, r := range m.repos {
@@ -1054,6 +1057,7 @@ func (m Model) repoByRow(repo, profile, repoPath string) (model.Repo, bool) {
 				return r, true
 			}
 		}
+		return model.Repo{}, false
 	}
 	name := localRepoName(repo, repoPath)
 	for _, r := range m.repos {

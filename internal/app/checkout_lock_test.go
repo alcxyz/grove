@@ -1,14 +1,17 @@
 package app
 
 import (
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	gitpkg "github.com/alcxyz/grove/internal/git"
 	"github.com/alcxyz/grove/internal/model"
 )
 
@@ -155,6 +158,168 @@ func TestCheckoutIsReleasedWhenTheCommandFails(t *testing.T) {
 		result, _ := started.Update(cmd())
 		if got := result.(Model); len(got.locks) != 0 || !strings.Contains(got.statusMsg, "failed: ") {
 			t.Errorf("after a failed %s: locks = %d, status = %q", name, len(got.locks), got.statusMsg)
+		}
+	}
+}
+
+func TestCheckoutIsLockedForOtherProcesses(t *testing.T) {
+	first := lockTestModel(t)
+	path, link := first.repos[0].Path, first.repos[1].Path
+	skipWithoutDirLocks(t, path)
+	second := first // shares no lock with first, like another grove
+	pull := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")}
+	space := tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}
+
+	first, _ = pressOn(first, tabDashboard, path, pull)
+	blocked, cmd := pressOn(second, tabBranches, link, space)
+	if cmd != nil || !strings.Contains(blocked.statusMsg, "another grove") || headOf(t, path) != "ref: refs/heads/main" {
+		t.Errorf("branch switch during a pull elsewhere: started = %t, status = %q, HEAD = %q", cmd != nil, blocked.statusMsg, headOf(t, path))
+	}
+
+	first.unlockCheckout(first.locks[0])
+	if after, cmd := pressOn(second, tabBranches, link, space); cmd == nil {
+		t.Errorf("branch switch after the pull ended was refused: %q", after.statusMsg)
+	}
+}
+
+// Git keeps running when grove is killed. The checkout must stay locked, and git
+// must be able to finish: a pull can have put local changes aside. The test runs
+// itself again as the grove to kill, with the action and the checkout as extra
+// arguments.
+func TestGitFinishesWithoutGrove(t *testing.T) {
+	if args := flag.Args(); len(args) == 2 {
+		t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+		path := args[1]
+		dir, _ := lockDir(path)
+		var err error
+		switch args[0] {
+		case "pull":
+			err = gitpkg.Pull(path, dir)
+		case "push":
+			err = gitpkg.Push(path, dir)
+		case "branch switch":
+			err = gitpkg.Checkout(path, "feature", dir)
+		}
+		t.Fatalf("%s ended before this process was killed: %v", args[0], err)
+	}
+
+	path := lockTestModel(t).repos[0].Path
+	skipWithoutDirLocks(t, path)
+	files := t.TempDir()
+	started, finish := filepath.Join(files, "started"), filepath.Join(files, "finish")
+	remote, hooks := filepath.Join(files, "remote.git"), filepath.Join(files, "hooks")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", path}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(name, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes := filepath.Join(path, "notes.txt")
+	git("config", "user.name", "Grove Test")
+	git("config", "user.email", "grove@example.test")
+	git("init", "-q", "--bare", remote)
+	git("remote", "add", "origin", remote)
+	write(notes, "committed\n", 0o644)
+	git("add", ".")
+	git("commit", "-q", "-m", "add notes")
+	git("branch", "-f", "feature")
+	write(filepath.Join(path, "new.txt"), "new\n", 0o644)
+	git("add", ".")
+	git("commit", "-q", "-m", "add new")
+	git("push", "-q", "-u", "origin", "main")
+	git("reset", "-q", "--hard", "HEAD~1")
+
+	// Git runs this script in the middle of each command: a pull runs it while it
+	// writes new.txt.
+	script := "#!/bin/sh\n: > '" + started + "'\ni=0\nwhile ! [ -e '" + finish + "' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done\n"
+	if err := os.Mkdir(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"post-checkout", "pre-push", "smudge"} {
+		write(filepath.Join(hooks, name), script, 0o755)
+	}
+	git("config", "core.hooksPath", hooks)
+	git("config", "filter.slow.smudge", "'"+filepath.Join(hooks, "smudge")+"' && cat")
+	write(filepath.Join(path, ".git", "info", "attributes"), "new.txt filter=slow\n", 0o644)
+	git("config", "merge.autoStash", "true")
+	write(notes, "local change\n", 0o644)
+
+	for _, action := range []string{"pull", "push", "branch switch"} {
+		grove := exec.Command(os.Args[0], "-test.run=^TestGitFinishesWithoutGrove$", action, path)
+		if err := grove.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, action+" to start", func() bool { _, err := os.Stat(started); return err == nil })
+		if err := grove.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = grove.Wait() // reports the kill
+		if again, busy := lockDir(path); !busy {
+			unlockDir(again)
+			t.Errorf("%s: the checkout is free while git still runs", action)
+		}
+		write(finish, "", 0o644)
+		waitFor(t, "the checkout to be free after a "+action, func() bool {
+			again, _ := lockDir(path)
+			if again != nil {
+				unlockDir(again)
+			}
+			return again != nil
+		})
+		if got, err := os.ReadFile(notes); err != nil || string(got) != "local change\n" {
+			t.Errorf("after a %s: notes.txt = %q, %v; want the local change", action, got, err)
+		}
+		if _, err := os.Stat(filepath.Join(path, "new.txt")); (err == nil) != (action != "branch switch") {
+			t.Errorf("git did not finish the %s: new.txt: %v", action, err)
+		}
+		for _, file := range []string{started, finish} {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// Git can leave a daemon behind that still has the directory open.
+func TestUnlockDirFreesInheritedLock(t *testing.T) {
+	path := t.TempDir()
+	skipWithoutDirLocks(t, path)
+	dir, _ := lockDir(path)
+	daemon := exec.Command("sleep", "60")
+	daemon.ExtraFiles = []*os.File{dir}
+	if err := daemon.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = daemon.Process.Kill(); _ = daemon.Wait() }()
+	unlockDir(dir)
+	again, busy := lockDir(path)
+	if busy {
+		t.Fatal("the directory is still locked")
+	}
+	unlockDir(again)
+}
+
+func skipWithoutDirLocks(t *testing.T, path string) {
+	t.Helper()
+	dir, _ := lockDir(path)
+	if dir == nil {
+		t.Skip("this file system has no directory locks")
+	}
+	unlockDir(dir)
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out waiting for %s", what)
 		}
 	}
 }

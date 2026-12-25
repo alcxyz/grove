@@ -45,7 +45,7 @@ func TestPushPushesCurrentBranchToUpstream(t *testing.T) {
 	gitCmd(t, local, "commit", "-am", "update")
 	localHead := gitCmd(t, local, "rev-parse", "HEAD")
 
-	if _, err := Push(local); err != nil {
+	if err := Push(local, nil); err != nil {
 		t.Fatal(err)
 	}
 	remoteHead := gitCmd(t, root, "--git-dir", remote, "rev-parse", "main")
@@ -248,21 +248,21 @@ func TestCheckoutNeverTreatsABranchAsAPath(t *testing.T) {
 	if err := os.WriteFile(guide, []byte("uncommitted\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Checkout(local, "docs"); err == nil {
+	if err := Checkout(local, "docs", nil); err == nil {
 		t.Error("Checkout of an unfetched branch succeeded, want an error")
 	}
 	if got, err := os.ReadFile(guide); err != nil || string(got) != "uncommitted\n" {
 		t.Fatalf("guide.md = %q, %v; the uncommitted edit is gone", got, err)
 	}
 
-	if err := Checkout(local, "feature"); err != nil {
+	if err := Checkout(local, "feature", nil); err != nil {
 		t.Fatalf("Checkout of a branch that is only on the remote: %v", err)
 	}
 	if got := gitCmd(t, local, "rev-parse", "--abbrev-ref", "feature@{upstream}"); got != "origin/feature" {
 		t.Errorf("upstream = %q, want origin/feature", got)
 	}
 	commit := gitCmd(t, local, "rev-parse", "HEAD")
-	if err := Checkout(local, commit); err != nil {
+	if err := Checkout(local, commit, nil); err != nil {
 		t.Fatalf("Checkout of a commit: %v", err)
 	}
 	if got := gitCmd(t, local, "rev-parse", "--abbrev-ref", "HEAD"); got != "HEAD" {
@@ -303,7 +303,7 @@ func TestCheckoutKeepsLocalFiles(t *testing.T) {
 	write(local, "README.md", "uncommitted\n")
 	write(local, "config/local.yml", "mine\n")
 	for _, branch := range []string{"-f", "config"} {
-		if err := Checkout(local, branch); err == nil {
+		if err := Checkout(local, branch, nil); err == nil {
 			t.Errorf("Checkout(%q) succeeded, want an error", branch)
 		}
 		for name, want := range map[string]string{"README.md": "uncommitted\n", "config/local.yml": "mine\n"} {
@@ -381,7 +381,7 @@ func TestPullKeepsIgnoredLocalFiles(t *testing.T) {
 			t.Parallel()
 			dir := filepath.Join(root, s.name)
 			file := filepath.Join(dir, "local.yml")
-			if err := Pull(dir); err == nil {
+			if err := Pull(dir, nil); err == nil {
 				t.Error("Pull succeeded, want an error")
 			} else if strings.HasPrefix(s.name, "detached") && !strings.HasPrefix(err.Error(), "no branch is checked out") {
 				t.Errorf("Pull error = %v, want it refused before git pull runs", err)
@@ -395,12 +395,12 @@ func TestPullKeepsIgnoredLocalFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			if s.refused {
-				if err := Pull(dir); err == nil {
+				if err := Pull(dir, nil); err == nil {
 					t.Error("Pull without a file in the way succeeded, want it refused")
 				}
 				return
 			}
-			if err := Pull(dir); err != nil {
+			if err := Pull(dir, nil); err != nil {
 				t.Fatalf("Pull without a file in the way: %v", err)
 			}
 			if got := gitCmd(t, dir, "rev-parse", "HEAD"); got != want {
@@ -429,10 +429,67 @@ func TestPullOfDeletedUpstreamChangesNothing(t *testing.T) {
 	gitCmd(t, remote, "checkout", "main")
 	gitCmd(t, remote, "branch", "-D", "feature")
 
-	if err := Pull(local); err == nil {
+	if err := Pull(local, nil); err == nil {
 		t.Error("Pull of a deleted upstream succeeded, want an error")
 	}
 	if got := gitCmd(t, local, "rev-parse", "HEAD"); got != want {
 		t.Errorf("HEAD = %s, want it to stay at %s", got, want)
+	}
+}
+
+func TestCheckoutKeepsUntrackedFilesInSubmodules(t *testing.T) {
+	// Git refuses to clone submodules from local paths unless allowed.
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	root := t.TempDir()
+	sub, repo := filepath.Join(root, "sub"), filepath.Join(root, "repo")
+	for _, dir := range []string{sub, repo} {
+		gitCmd(t, root, "init", "-b", "main", dir)
+		gitCmd(t, dir, "config", "user.email", "grove@example.test")
+		gitCmd(t, dir, "config", "user.name", "Grove Test")
+		gitCmd(t, dir, "commit", "--allow-empty", "-m", "initial")
+	}
+	gitCmd(t, repo, "submodule", "add", sub, "lib")
+	gitCmd(t, repo, "commit", "-m", "add lib")
+
+	// The branch feature moves lib to a commit that tracks notes.txt.
+	lib := filepath.Join(repo, "lib")
+	notes := filepath.Join(lib, "notes.txt")
+	if err := os.WriteFile(filepath.Join(sub, "notes.txt"), []byte("tracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, sub, "add", ".")
+	gitCmd(t, sub, "commit", "-m", "add notes")
+	before := gitCmd(t, lib, "rev-parse", "HEAD")
+	gitCmd(t, repo, "checkout", "-b", "feature")
+	gitCmd(t, lib, "pull", "origin", "main")
+	gitCmd(t, repo, "commit", "-am", "update lib")
+	gitCmd(t, repo, "checkout", "main")
+	gitCmd(t, lib, "checkout", before)
+	gitCmd(t, repo, "config", "submodule.recurse", "true")
+
+	if err := os.WriteFile(notes, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"feature", "main"} {
+		if err := Checkout(repo, branch, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(notes); err != nil || string(got) != "mine\n" {
+			t.Errorf("on %s: notes.txt = %q, %v; want the local content", branch, got, err)
+		}
+	}
+}
+
+func TestClearRepoEnv(t *testing.T) {
+	root := t.TempDir()
+	repo, other := filepath.Join(root, "repo"), filepath.Join(root, "other")
+	gitCmd(t, root, "init", "-b", "main", repo)
+	gitCmd(t, root, "init", "-b", "wrong", other)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
+	ClearRepoEnv()
+	if got := gitCmd(t, repo, "symbolic-ref", "--short", "HEAD"); got != "main" {
+		t.Errorf("branch = %q, want the one of the directory git runs in", got)
 	}
 }

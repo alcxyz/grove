@@ -1204,36 +1204,36 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p":
 		// p = git pull the repo for the selected item (all tabs).
 		if path := m.repoPathAtCursor(); path != "" {
-			done, ok := m.lockCheckout(path, "a pull")
-			if !ok {
+			lock := m.lockCheckout(path, "a pull")
+			if lock == nil {
 				return m, nil
 			}
 			name := repoBaseName(path)
 			m.loading = true
 			m.statusMsg = fmt.Sprintf("Pulling %s...", name)
 			return m, func() tea.Msg {
-				if err := gitpkg.Pull(path); err != nil {
-					return done(warningMsg(fmt.Sprintf("Pull %s failed: %v", name, err)))
+				if err := gitpkg.Pull(path, lock.dir); err != nil {
+					return lock.done(warningMsg(fmt.Sprintf("Pull %s failed: %v", name, err)))
 				}
-				return done(statusMsg(fmt.Sprintf("Pulled %s", name)))
+				return lock.done(statusMsg(fmt.Sprintf("Pulled %s", name)))
 			}
 		}
 		m.statusMsg = m.noCheckoutStatus()
 	case "P":
 		// P = git push the repo for the selected item (all tabs).
 		if path := m.repoPathAtCursor(); path != "" {
-			done, ok := m.lockCheckout(path, "a push")
-			if !ok {
+			lock := m.lockCheckout(path, "a push")
+			if lock == nil {
 				return m, nil
 			}
 			name := repoBaseName(path)
 			m.loading = true
 			m.statusMsg = fmt.Sprintf("Pushing %s...", name)
 			return m, func() tea.Msg {
-				if _, err := gitpkg.Push(path); err != nil {
-					return done(warningMsg(fmt.Sprintf("Push %s failed: %v", name, err)))
+				if err := gitpkg.Push(path, lock.dir); err != nil {
+					return lock.done(warningMsg(fmt.Sprintf("Push %s failed: %v", name, err)))
 				}
-				return done(statusMsg(fmt.Sprintf("Pushed %s", name)))
+				return lock.done(statusMsg(fmt.Sprintf("Pushed %s", name)))
 			}
 		}
 		m.statusMsg = m.noCheckoutStatus()

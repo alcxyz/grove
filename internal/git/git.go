@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,16 +38,69 @@ func runWithTimeout(timeout time.Duration, dir string, args ...string) (string, 
 // errTimedOut marks a command that was killed at its time limit.
 var errTimedOut = errors.New("timed out")
 
+// ClearRepoEnv removes inherited variables that point git at one repo. Grove works
+// in many, so they would send every command to the wrong one.
+func ClearRepoEnv() {
+	for _, name := range []string{
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
+		"GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	} {
+		_ = os.Unsetenv(name) // fails only for an invalid name
+	}
+}
+
 // runCommand runs name with input on stdin and returns its raw output. At the
 // timeout the command and every process it started are killed.
 func runCommand(timeout time.Duration, dir, input, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	cmd := newCommand(ctx, dir, name, args...)
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)
 	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", commandError(ctx, timeout, err, stderr.String(), name, args)
+	}
+	return string(out), nil
+}
+
+// runChange runs a git command that changes the checkout at path or depends on its
+// branch. Such a command must finish even if grove ends before it, so it has no
+// pipe to grove: git would die writing to it, for example after it put local
+// changes aside for a pull. It also inherits lock, the locked directory of the
+// checkout, unless that is nil, so the checkout stays locked until it ends.
+func runChange(lock *os.File, path string, args ...string) error {
+	stderr, err := os.CreateTemp("", "grove-git-")
+	if err != nil {
+		return err
+	}
+	// Removed right away so that nothing stays behind if grove ends. Windows can
+	// only remove it after it is closed.
+	_ = os.Remove(stderr.Name())
+	defer func() {
+		_ = stderr.Close()
+		_ = os.Remove(stderr.Name())
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), networkTimeout)
+	defer cancel()
+	cmd := newCommand(ctx, path, "git", args...)
+	cmd.Stderr = stderr
+	if lock != nil {
+		cmd.ExtraFiles = []*os.File{lock}
+	}
+	if err := cmd.Run(); err != nil {
+		text, _ := io.ReadAll(io.NewSectionReader(stderr, 0, 1<<20))
+		return commandError(ctx, networkTimeout, err, string(text), "git", args)
+	}
+	return nil
+}
+
+func newCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
 	// stderrSummary reads untranslated messages. LANGUAGE changes only those, not
 	// the character encoding.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LANGUAGE=C")
@@ -54,29 +108,26 @@ func runCommand(timeout time.Duration, dir, input, name string, args ...string) 
 	// Stop waiting on output pipes shortly after cancellation even if a
 	// helper process survived the kill.
 	cmd.WaitDelay = 5 * time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		// The status line has room for one short line, so name only the
-		// subcommand.
-		shown := args
-		if len(shown) > 2 && shown[0] == "-c" {
-			shown = shown[2:]
-		}
-		cmdLine := name
-		if len(shown) > 0 {
-			cmdLine += " " + shown[0]
-		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("%s: %w after %s", cmdLine, errTimedOut, timeout)
-		}
-		if msg := stderrSummary(stderr.String()); msg != "" {
-			return "", fmt.Errorf("%s: %s", cmdLine, msg)
-		}
-		return "", fmt.Errorf("%s: %w", cmdLine, err)
+	return cmd
+}
+
+// commandError describes the failure of a command in one short line, because the
+// status line has no room for more. It names only the subcommand.
+func commandError(ctx context.Context, timeout time.Duration, err error, stderr, name string, args []string) error {
+	if len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
 	}
-	return string(out), nil
+	cmdLine := name
+	if len(args) > 0 {
+		cmdLine += " " + args[0]
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w after %s", cmdLine, errTimedOut, timeout)
+	}
+	if msg := stderrSummary(stderr); msg != "" {
+		return fmt.Errorf("%s: %s", cmdLine, msg)
+	}
+	return fmt.Errorf("%s: %w", cmdLine, err)
 }
 
 // stderrSummary picks the most useful line of git's stderr: the first
@@ -338,14 +389,14 @@ func HeadCommit(path string) (string, error) {
 // Checkout switches to the named branch or commit without losing local files.
 // The "--" keeps git from reading a branch it does not know as a path, which
 // would discard the uncommitted changes there. Git also overwrites ignored
-// files by default, and would take a name such as "-f" for an option. It gets
+// files by default, and would take a name such as "-f" for an option. Submodules
+// stay as they are, because updating them discards untracked files in them. It gets
 // the network timeout because hooks and LFS smudge filters may download content.
-func Checkout(path, branch string) error {
+func Checkout(path, branch string, lock *os.File) error {
 	if strings.HasPrefix(branch, "-") {
 		return fmt.Errorf("invalid branch name %q", branch)
 	}
-	_, err := runWithTimeout(networkTimeout, path, "checkout", "--no-overwrite-ignore", branch, "--")
-	return err
+	return runChange(lock, path, "checkout", "--no-recurse-submodules", "--no-overwrite-ignore", branch, "--")
 }
 
 func Fetch(path string) error {
@@ -357,8 +408,9 @@ func Fetch(path string) error {
 // commits track, which it does by default. Git pull has no option for this, but
 // the merge it runs reads the merge options of the checked-out branch, which are
 // set for this one command. Before Git 2.33.1 a configured rebase could still run
-// instead of the merge. The branch must not change while it runs.
-func Pull(path string) error {
+// instead of the merge. The branch must not change while it runs, so git gets lock,
+// see runChange.
+func Pull(path string, lock *os.File) error {
 	branch, err := checkedOutBranch(path)
 	if err != nil {
 		return err
@@ -376,10 +428,10 @@ func Pull(path string) error {
 	if strings.Contains(branch, "=") {
 		return fmt.Errorf("it could overwrite ignored files, because branch %s has = in its name", branch)
 	}
-	_, err = runWithTimeout(networkTimeout, path, "-c", key+"=--no-overwrite-ignore", "pull", "--ff-only", "--no-rebase")
-	return err
+	return runChange(lock, path, "-c", key+"=--no-overwrite-ignore", "pull", "--ff-only", "--no-rebase")
 }
 
-func Push(path string) (string, error) {
-	return runWithTimeout(networkTimeout, path, "push")
+// Push runs git push, which gets lock, see runChange.
+func Push(path string, lock *os.File) error {
+	return runChange(lock, path, "push")
 }

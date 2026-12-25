@@ -11,6 +11,14 @@ import (
 type checkoutLock struct {
 	path   string
 	action string // what is running, for the status line
+	// dir is the checkout's directory, locked against other grove processes, or nil
+	// without such a lock. Git commands that change the checkout get it as well.
+	dir *os.File
+}
+
+// done passes on the result of the command that held the lock and releases it.
+func (l *checkoutLock) done(result tea.Msg) tea.Msg {
+	return checkoutDoneMsg{lock: l, result: result}
 }
 
 // checkoutDoneMsg releases lock and passes on the result of the command that
@@ -22,24 +30,27 @@ type checkoutDoneMsg struct {
 
 // lockCheckout reserves the checkout at path for a pull, a push or a lazygit
 // session. These must not overlap: a branch switch during a pull or push makes it
-// act on the other branch. If the checkout is in use, it says so in the status
-// line and returns false.
+// act on the other branch. If the checkout is in use, also by another grove, it
+// says so in the status line and returns nil.
 //
-// The command must end with the message that done returns for its result, which
-// releases the checkout. For lazygit that is after the original branch is
-// restored.
-func (m *Model) lockCheckout(path, action string) (done func(tea.Msg) tea.Msg, ok bool) {
+// The command must end with the message that the lock's done returns for its
+// result, which releases the checkout. For lazygit that is after the original
+// branch is restored.
+func (m *Model) lockCheckout(path, action string) *checkoutLock {
 	for _, lock := range m.locks {
 		if sameCheckout(lock.path, path) {
 			m.statusMsg = fmt.Sprintf("%s is busy: %s has not finished", repoBaseName(path), lock.action)
-			return nil, false
+			return nil
 		}
 	}
-	lock := &checkoutLock{path: path, action: action}
+	dir, busy := lockDir(path)
+	if busy {
+		m.statusMsg = fmt.Sprintf("%s is busy: another grove, or git started by one, is using it", repoBaseName(path))
+		return nil
+	}
+	lock := &checkoutLock{path: path, action: action, dir: dir}
 	m.locks = append(m.locks[:len(m.locks):len(m.locks)], lock)
-	return func(result tea.Msg) tea.Msg {
-		return checkoutDoneMsg{lock: lock, result: result}
-	}, true
+	return lock
 }
 
 func (m *Model) unlockCheckout(lock *checkoutLock) {
@@ -50,6 +61,9 @@ func (m *Model) unlockCheckout(lock *checkoutLock) {
 		}
 	}
 	m.locks = held
+	if lock.dir != nil {
+		unlockDir(lock.dir)
+	}
 }
 
 // sameCheckout reports whether two paths lead to the same directory. A repo can be

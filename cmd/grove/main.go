@@ -17,6 +17,7 @@ import (
 	"github.com/alcxyz/grove/internal/clone"
 	"github.com/alcxyz/grove/internal/config"
 	"github.com/alcxyz/grove/internal/forge"
+	gitpkg "github.com/alcxyz/grove/internal/git"
 	"github.com/alcxyz/grove/internal/model"
 )
 
@@ -63,6 +64,7 @@ func fatalf(format string, args ...any) {
 }
 
 func main() {
+	gitpkg.ClearRepoEnv()
 	logPath, closeLog := setupLog()
 	defer closeLog()
 	currentVersion := buildinfo.Resolve(version)

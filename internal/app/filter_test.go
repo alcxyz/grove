@@ -1,9 +1,11 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/alcxyz/grove/internal/config"
 	"github.com/alcxyz/grove/internal/model"
 )
 
@@ -156,6 +158,43 @@ func TestIsReleaseVersion_FilterCompat(t *testing.T) {
 	for _, v := range invalid {
 		if IsReleaseVersion(v) {
 			t.Errorf("IsReleaseVersion(%q) should be false", v)
+		}
+	}
+}
+
+// Values only another profile's rows have would cycle to an empty list.
+func TestCycleValuesFollowActiveProfile(t *testing.T) {
+	m := newTestModel()
+	m.cfg.Profiles = []config.Profile{{Name: "work"}, {Name: "home"}}
+	m.repos = []model.Repo{{Name: "a", LastAuthor: "ann", Profile: "work"}, {Name: "b", LastAuthor: "bob", Profile: "home"}}
+	m.prs = []model.PR{{Repo: "o/a", Author: "ann", Profile: "work"}, {Repo: "o/b", Author: "bob", Profile: "home"}}
+	m.branches = []model.BranchInfo{{Repo: "o/a", Author: "ann", Profile: "work"}, {Repo: "o/b", Author: "bob", Profile: "home"}}
+	m.activity = []model.Commit{{Repo: "a", Author: "ann", Profile: "work"}, {Repo: "b", Author: "bob", Profile: "home"}}
+	m.runs = []model.WorkflowRun{{Repo: "o/a", Profile: "work"}, {Repo: "o/b", Profile: "home"}}
+	m.issues = []model.Issue{{Repo: "o/a", Author: "ann", Profile: "work"}, {Repo: "o/b", Author: "bob", Profile: "home"}}
+	m.milestones = []model.Milestone{{Repo: "o/a", Profile: "work"}, {Repo: "o/b", Profile: "home"}}
+
+	for _, tc := range []struct {
+		tab       tab
+		field     string
+		work, all string
+	}{
+		{tabDashboard, "author", "ann", "ann bob"},
+		{tabPRs, "author", "ann", "ann bob"},
+		{tabBranches, "author", "ann", "ann bob"},
+		{tabActivity, "author", "ann", "ann bob"},
+		{tabCI, "repo", "a", "a b"},
+		{tabIssues, "author", "ann", "ann bob"},
+		{tabMilestones, "repo", "a", "a b"},
+	} {
+		m.activeTab = tc.tab
+		m.activeProfile = 0
+		if got := strings.Join(m.collectCycleValues(tc.field), " "); got != tc.work {
+			t.Errorf("tab %d, work profile: values = %q, want %q", tc.tab, got, tc.work)
+		}
+		m.activeProfile = -1
+		if got := strings.Join(m.collectCycleValues(tc.field), " "); got != tc.all {
+			t.Errorf("tab %d, all profiles: values = %q, want %q", tc.tab, got, tc.all)
 		}
 	}
 }

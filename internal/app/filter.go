@@ -931,6 +931,11 @@ func (m Model) collectCycleValues(field string) []string {
 		}
 		return false
 	}
+	// Offer only values the active profile's rows can match.
+	inProfile := func(profile string) bool {
+		return m.activeProfile < 0 || m.activeProfile >= len(m.cfg.Profiles) ||
+			profile == m.cfg.Profiles[m.activeProfile].Name
+	}
 	seen := map[string]struct{}{}
 	var vals []string
 	add := func(v string) {
@@ -948,7 +953,7 @@ func (m Model) collectCycleValues(field string) []string {
 		switch field {
 		case "author":
 			for _, r := range m.repos {
-				if match(r.Name, r.Branch, r.LastAuthor) {
+				if inProfile(r.Profile) && match(r.Name, r.Branch, r.LastAuthor) {
 					add(r.LastAuthor)
 				}
 			}
@@ -956,7 +961,7 @@ func (m Model) collectCycleValues(field string) []string {
 			pc := m.repoPRCounts()
 			seenNone, seenAny := false, false
 			for _, r := range m.repos {
-				if match(r.Name, r.Branch, r.LastAuthor) {
+				if inProfile(r.Profile) && match(r.Name, r.Branch, r.LastAuthor) {
 					if pc[modelRepoKey(r)] == 0 {
 						seenNone = true
 					} else {
@@ -975,7 +980,7 @@ func (m Model) collectCycleValues(field string) []string {
 			bc := m.repoBranchCounts()
 			seenNone, seenAny := false, false
 			for _, r := range m.repos {
-				if match(r.Name, r.Branch, r.LastAuthor) {
+				if inProfile(r.Profile) && match(r.Name, r.Branch, r.LastAuthor) {
 					if bc[modelRepoKey(r)] == 0 {
 						seenNone = true
 					} else {
@@ -993,7 +998,7 @@ func (m Model) collectCycleValues(field string) []string {
 		case "ci":
 			cm := m.repoLatestCI()
 			for _, r := range m.repos {
-				if match(r.Name, r.Branch, r.LastAuthor) {
+				if inProfile(r.Profile) && match(r.Name, r.Branch, r.LastAuthor) {
 					add(cm[modelRepoKey(r)])
 				}
 			}
@@ -1002,7 +1007,7 @@ func (m Model) collectCycleValues(field string) []string {
 		}
 	case tabPRs:
 		for _, pr := range m.prs {
-			if !match(pr.Repo, pr.Title, pr.Author, pr.Branch) {
+			if !inProfile(pr.Profile) || !match(pr.Repo, pr.Title, pr.Author, pr.Branch) {
 				continue
 			}
 			switch field {
@@ -1022,7 +1027,7 @@ func (m Model) collectCycleValues(field string) []string {
 		switch field {
 		case "author", "subject", "repo":
 			for _, br := range m.branches {
-				if !match(br.Repo, br.Name, br.Author) {
+				if !inProfile(br.Profile) || !match(br.Repo, br.Name, br.Author) {
 					continue
 				}
 				switch field {
@@ -1038,7 +1043,7 @@ func (m Model) collectCycleValues(field string) []string {
 			prBranches := m.prBranchSet()
 			seenNo, seenYes := false, false
 			for _, br := range m.branches {
-				if !match(br.Repo, br.Name, br.Author) {
+				if !inProfile(br.Profile) || !match(br.Repo, br.Name, br.Author) {
 					continue
 				}
 				if prBranches[prBranchKey(br.Profile, br.RepoPath, br.Name)] {
@@ -1057,7 +1062,7 @@ func (m Model) collectCycleValues(field string) []string {
 		case "merged":
 			seenNo, seenYes := false, false
 			for _, br := range m.branches {
-				if !match(br.Repo, br.Name, br.Author) {
+				if !inProfile(br.Profile) || !match(br.Repo, br.Name, br.Author) {
 					continue
 				}
 				if br.IsMerged {
@@ -1078,7 +1083,7 @@ func (m Model) collectCycleValues(field string) []string {
 		}
 	case tabActivity:
 		for _, c := range m.activity {
-			if !match(c.Repo, c.Subject, c.Author) {
+			if !inProfile(c.Profile) || !match(c.Repo, c.Subject, c.Author) {
 				continue
 			}
 			switch field {
@@ -1092,7 +1097,7 @@ func (m Model) collectCycleValues(field string) []string {
 		}
 	case tabCI:
 		for _, r := range m.runs {
-			if !match(localRepoName(r.Repo, r.RepoPath), r.WorkflowName, r.Branch, r.Conclusion) {
+			if !inProfile(r.Profile) || !match(localRepoName(r.Repo, r.RepoPath), r.WorkflowName, r.Branch, r.Conclusion) {
 				continue
 			}
 			switch field {
@@ -1109,7 +1114,7 @@ func (m Model) collectCycleValues(field string) []string {
 	case tabIssues:
 		for _, iss := range m.issues {
 			labelStr := strings.Join(iss.Labels, " ")
-			if !match(iss.Repo, iss.Title, iss.Author, labelStr, iss.Milestone) {
+			if !inProfile(iss.Profile) || !match(iss.Repo, iss.Title, iss.Author, labelStr, iss.Milestone) {
 				continue
 			}
 			switch field {
@@ -1127,7 +1132,7 @@ func (m Model) collectCycleValues(field string) []string {
 		}
 	case tabMilestones:
 		for _, ms := range m.milestones {
-			if !match(ms.Repo, ms.Title, ms.Description, ms.State) {
+			if !inProfile(ms.Profile) || !match(ms.Repo, ms.Title, ms.Description, ms.State) {
 				continue
 			}
 			switch field {

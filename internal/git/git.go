@@ -30,10 +30,23 @@ func run(dir string, args ...string) (string, error) {
 // the TUI is active, so prompts would hang the command or corrupt the screen.
 // Errors include git's own explanation from stderr.
 func runWithTimeout(timeout time.Duration, dir string, args ...string) (string, error) {
+	out, err := runCommand(timeout, dir, "", "git", args...)
+	return strings.TrimSpace(out), err
+}
+
+// errTimedOut marks a command that was killed at its time limit.
+var errTimedOut = errors.New("timed out")
+
+// runCommand runs name with input on stdin and returns its raw output. At the
+// timeout the command and every process it started are killed.
+func runCommand(timeout time.Duration, dir, input, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	detachFromTerminal(cmd)
 	// Stop waiting on output pipes shortly after cancellation even if a
@@ -43,16 +56,16 @@ func runWithTimeout(timeout time.Duration, dir string, args ...string) (string, 
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		cmdLine := strings.Join(args, " ")
+		cmdLine := name + " " + strings.Join(args, " ")
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("git %s: timed out after %s", cmdLine, timeout)
+			return "", fmt.Errorf("%s: %w after %s", cmdLine, errTimedOut, timeout)
 		}
 		if msg := stderrSummary(stderr.String()); msg != "" {
-			return "", fmt.Errorf("git %s: %s", cmdLine, msg)
+			return "", fmt.Errorf("%s: %s", cmdLine, msg)
 		}
-		return "", fmt.Errorf("git %s: %w", cmdLine, err)
+		return "", fmt.Errorf("%s: %w", cmdLine, err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return string(out), nil
 }
 
 // stderrSummary picks the most useful line of git's stderr: the first
@@ -174,21 +187,20 @@ func diffPager(repoPath string) string {
 // Unknown pagers fall through and the original input is returned.
 func runThroughDelta(pagerCmd, input string, width int) (string, error) {
 	base := filepath.Base(strings.Fields(pagerCmd)[0])
-	var cmd *exec.Cmd
+	var args []string
 	switch base {
 	case "delta":
-		cmd = exec.Command("delta", "--paging=never", fmt.Sprintf("--width=%d", width))
+		args = []string{"--paging=never", fmt.Sprintf("--width=%d", width)}
 	case "bat":
-		cmd = exec.Command("bat", "--paging=never", "--color=always", "--plain")
+		args = []string{"--paging=never", "--color=always", "--plain"}
 	default:
 		return input, nil
 	}
-	cmd.Stdin = strings.NewReader(input)
-	out, err := cmd.Output()
+	out, err := runCommand(localTimeout, "", input, base, args...)
 	if err != nil {
-		return input, nil // pager failed; fall back to original
+		return input, nil // pager failed or timed out; fall back to original
 	}
-	return string(out), nil
+	return out, nil
 }
 
 // CommitDiffFormatted returns the patch for a commit, optionally processed
@@ -202,15 +214,16 @@ func CommitDiffFormatted(repoPath, hash string, width int) (string, bool, error)
 		return content, false, err
 	}
 	// Produce colored git output for the pager
-	cmd := exec.Command("git", "show", "--stat", "--patch", "--color=always", hash)
-	cmd.Dir = repoPath
-	out, err := cmd.Output()
+	out, err := runCommand(localTimeout, repoPath, "", "git", "show", "--stat", "--patch", "--color=always", hash)
+	if errors.Is(err, errTimedOut) {
+		return "", false, err
+	}
 	if err != nil {
 		// Fallback to plain diff
 		content, err2 := CommitDiff(repoPath, hash)
 		return content, false, err2
 	}
-	result, _ := runThroughDelta(pager, string(out), width)
+	result, _ := runThroughDelta(pager, out, width)
 	return result, true, nil
 }
 

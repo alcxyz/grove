@@ -105,6 +105,52 @@ func TestRunTimeoutKillsHelperProcesses(t *testing.T) {
 	}
 }
 
+// Both stages of a formatted diff are bounded, including processes they start.
+func TestCommitDiffFormattedIsBounded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process groups are unix-only")
+	}
+	saved := localTimeout
+	localTimeout = 500 * time.Millisecond
+	defer func() { localTimeout = saved }()
+
+	const stall = "#!/bin/sh\nsleep 30 &\nsleep 30\n"
+	script := func(t *testing.T, name, body string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("GIT_PAGER", "delta")
+	}
+	bounded := func(t *testing.T, start time.Time) {
+		t.Helper()
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("returned after %s", elapsed)
+		}
+	}
+
+	t.Run("git", func(t *testing.T) {
+		script(t, "git", stall)
+		start := time.Now()
+		_, _, err := CommitDiffFormatted(t.TempDir(), "HEAD", 80)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Errorf("err = %v, want timeout", err)
+		}
+		bounded(t, start)
+	})
+	t.Run("pager", func(t *testing.T) {
+		script(t, "delta", stall)
+		start := time.Now()
+		out, err := runThroughDelta("delta", "the diff", 80)
+		if err != nil || out != "the diff" {
+			t.Errorf("runThroughDelta = %q, %v; want the original diff", out, err)
+		}
+		bounded(t, start)
+	})
+}
+
 func TestCurrentBranchWithSameNamedTag(t *testing.T) {
 	dir := t.TempDir()
 	gitCmd(t, dir, "init")

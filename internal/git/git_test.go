@@ -117,6 +117,10 @@ hint: not have locally.
 	if got, want := stderrSummary(stderr), "error: failed to push some refs to 'example.test:repo.git'"; got != want {
 		t.Errorf("stderrSummary = %q, want %q", got, want)
 	}
+	stderr = "error: The following files would be overwritten by merge:\n\tlocal.yml\nPlease move them.\n"
+	if got, want := stderrSummary(stderr), "local.yml: error: The following files would be overwritten by merge"; got != want {
+		t.Errorf("stderrSummary = %q, want %q", got, want)
+	}
 	if got := stderrSummary("hint: only hints\n"); got != "" {
 		t.Errorf("stderrSummary of hints only = %q, want empty", got)
 	}
@@ -207,6 +211,12 @@ func TestCurrentBranchWithSameNamedTag(t *testing.T) {
 		t.Fatalf("CurrentBranch = %q, %v; want v1", got, err)
 	}
 	gitCmd(t, dir, "checkout", "-q", "--detach")
+	spaced := "v1\u00a0"
+	gitCmd(t, dir, "checkout", "-q", "-b", spaced)
+	if got, err := CurrentBranch(dir); err != nil || got != spaced {
+		t.Errorf("CurrentBranch = %q, %v; want the trailing space kept", got, err)
+	}
+	gitCmd(t, dir, "checkout", "-q", "--detach")
 	if got, err := CurrentBranch(dir); err != nil || got != "HEAD" {
 		t.Fatalf("detached CurrentBranch = %q, %v; want HEAD", got, err)
 	}
@@ -215,6 +225,7 @@ func TestCurrentBranchWithSameNamedTag(t *testing.T) {
 // A branch listed by the forge may not be fetched yet. When a directory has
 // the same name, git would otherwise restore that directory from the index.
 func TestCheckoutNeverTreatsABranchAsAPath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote")
 	local := filepath.Join(root, "local")
@@ -260,6 +271,7 @@ func TestCheckoutNeverTreatsABranchAsAPath(t *testing.T) {
 }
 
 func TestCheckoutKeepsLocalFiles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote")
 	local := filepath.Join(root, "local")
@@ -299,5 +311,128 @@ func TestCheckoutKeepsLocalFiles(t *testing.T) {
 				t.Errorf("after Checkout(%q): %s = %q, %v; want the local content", branch, name, got, err)
 			}
 		}
+	}
+}
+
+func TestPullKeepsIgnoredLocalFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote")
+	write := func(dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitCmd(t, root, "init", "-b", "main", remote)
+	gitCmd(t, remote, "config", "user.email", "grove@example.test")
+	gitCmd(t, remote, "config", "user.name", "Grove Test")
+	write(remote, ".gitignore", "local.yml\n")
+	gitCmd(t, remote, "add", ".")
+	gitCmd(t, remote, "commit", "-m", "initial")
+
+	// Each setup is a checkout that is behind once the remote tracks the file.
+	// Those that grove refuses stay behind even without a file in the way.
+	mergeOptions := func(options string) func(string) {
+		return func(dir string) { gitCmd(t, dir, "config", "branch.main.mergeOptions", options) }
+	}
+	setups := []struct {
+		name    string
+		setup   func(dir string)
+		refused bool
+	}{
+		{"plain", func(string) {}, false},
+		{"option that hides later ones", mergeOptions("--no-stat --"), true},
+		{"option that allows overwriting", mergeOptions("--overwrite-ignore"), true},
+		{"equals sign in branch name", func(dir string) {
+			gitCmd(t, dir, "checkout", "-b", "a=b", "--track", "origin/main")
+		}, true},
+		{"space in branch name", func(dir string) {
+			gitCmd(t, dir, "checkout", "-b", "main\u00a0", "--track", "origin/main")
+		}, false},
+		{"detached", func(dir string) { gitCmd(t, dir, "checkout", "--detach") }, true},
+		{"detached with a tag named HEAD", func(dir string) {
+			gitCmd(t, dir, "checkout", "--detach")
+			gitCmd(t, dir, "update-ref", "refs/tags/HEAD", "HEAD")
+		}, true},
+		{"no commits", func(dir string) {
+			gitCmd(t, dir, "update-ref", "-d", "HEAD")
+			for _, name := range []string{".git/index", ".gitignore"} {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(dir, ".git/info/exclude", "local.yml\n")
+		}, false},
+	}
+	for _, s := range setups {
+		dir := filepath.Join(root, s.name)
+		gitCmd(t, root, "clone", "--single-branch", remote, dir)
+		s.setup(dir)
+		write(dir, "local.yml", "mine\n")
+	}
+	write(remote, "local.yml", "tracked\n")
+	gitCmd(t, remote, "add", "-f", ".")
+	gitCmd(t, remote, "commit", "-m", "track the config")
+	want := gitCmd(t, remote, "rev-parse", "HEAD")
+
+	for _, s := range setups {
+		t.Run(s.name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(root, s.name)
+			file := filepath.Join(dir, "local.yml")
+			if err := Pull(dir); err == nil {
+				t.Error("Pull succeeded, want an error")
+			} else if strings.HasPrefix(s.name, "detached") && !strings.HasPrefix(err.Error(), "no branch is checked out") {
+				t.Errorf("Pull error = %v, want it refused before git pull runs", err)
+			} else if s.name == "plain" && !strings.HasPrefix(err.Error(), "git pull: local.yml: ") {
+				t.Errorf("Pull error = %v, want it to start with the file in the way", err)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != "mine\n" {
+				t.Fatalf("local.yml = %q, %v; want the local content", got, err)
+			}
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if s.refused {
+				if err := Pull(dir); err == nil {
+					t.Error("Pull without a file in the way succeeded, want it refused")
+				}
+				return
+			}
+			if err := Pull(dir); err != nil {
+				t.Fatalf("Pull without a file in the way: %v", err)
+			}
+			if got := gitCmd(t, dir, "rev-parse", "HEAD"); got != want {
+				t.Errorf("HEAD = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestPullOfDeletedUpstreamChangesNothing(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	remote, local := filepath.Join(root, "remote"), filepath.Join(root, "local")
+	gitCmd(t, root, "init", "-b", "main", remote)
+	gitCmd(t, remote, "config", "user.email", "grove@example.test")
+	gitCmd(t, remote, "config", "user.name", "Grove Test")
+	gitCmd(t, remote, "commit", "--allow-empty", "-m", "initial")
+	gitCmd(t, remote, "branch", "feature")
+	gitCmd(t, root, "clone", "-b", "feature", remote, local)
+	want := gitCmd(t, local, "rev-parse", "HEAD")
+
+	// The local tracking branch is ahead when the remote deletes the branch.
+	gitCmd(t, remote, "checkout", "feature")
+	gitCmd(t, remote, "commit", "--allow-empty", "-m", "second")
+	gitCmd(t, local, "fetch")
+	gitCmd(t, remote, "checkout", "main")
+	gitCmd(t, remote, "branch", "-D", "feature")
+
+	if err := Pull(local); err == nil {
+		t.Error("Pull of a deleted upstream succeeded, want an error")
+	}
+	if got := gitCmd(t, local, "rev-parse", "HEAD"); got != want {
+		t.Errorf("HEAD = %s, want it to stay at %s", got, want)
 	}
 }

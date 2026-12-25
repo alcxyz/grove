@@ -47,7 +47,9 @@ func runCommand(timeout time.Duration, dir, input, name string, args ...string) 
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)
 	}
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	// stderrSummary reads untranslated messages. LANGUAGE changes only those, not
+	// the character encoding.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LANGUAGE=C")
 	detachFromTerminal(cmd)
 	// Stop waiting on output pipes shortly after cancellation even if a
 	// helper process survived the kill.
@@ -56,7 +58,16 @@ func runCommand(timeout time.Duration, dir, input, name string, args ...string) 
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		cmdLine := name + " " + strings.Join(args, " ")
+		// The status line has room for one short line, so name only the
+		// subcommand.
+		shown := args
+		if len(shown) > 2 && shown[0] == "-c" {
+			shown = shown[2:]
+		}
+		cmdLine := name
+		if len(shown) > 0 {
+			cmdLine += " " + shown[0]
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", fmt.Errorf("%s: %w after %s", cmdLine, errTimedOut, timeout)
 		}
@@ -69,15 +80,23 @@ func runCommand(timeout time.Duration, dir, input, name string, args ...string) 
 }
 
 // stderrSummary picks the most useful line of git's stderr: the first
-// "fatal:" or "error:" line, otherwise the first line that is not a hint.
+// "fatal:" or "error:" line, otherwise the first line that is not a hint. When it
+// introduces a list, such as the files in the way of a merge, the first entry
+// comes first, because the status line cuts off long messages.
 func stderrSummary(stderr string) string {
 	first := ""
-	for _, line := range strings.Split(stderr, "\n") {
+	lines := strings.Split(stderr, "\n")
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "hint:") {
 			continue
 		}
 		if strings.HasPrefix(line, "fatal:") || strings.HasPrefix(line, "error:") {
+			if strings.HasSuffix(line, ":") && i+1 < len(lines) {
+				if entry := strings.TrimSpace(lines[i+1]); entry != "" {
+					return entry + ": " + strings.TrimSuffix(line, ":")
+				}
+			}
 			return line
 		}
 		if first == "" {
@@ -287,14 +306,28 @@ func MergedRemoteBranches(path, defaultBranch string) (map[string]bool, error) {
 	return merged, nil
 }
 
-// CurrentBranch returns the current branch name (or "HEAD" if detached). It
-// reads the full ref, because rev-parse --abbrev-ref prints "heads/<name>"
-// when a tag has the same name as the branch.
+// CurrentBranch returns the current branch name (or "HEAD" if detached).
 func CurrentBranch(path string) (string, error) {
-	if ref, err := run(path, "symbolic-ref", "-q", "HEAD"); err == nil {
-		return strings.TrimPrefix(ref, "refs/heads/"), nil
+	if branch, err := checkedOutBranch(path); err == nil {
+		return branch, nil
 	}
 	return run(path, "rev-parse", "--abbrev-ref", "HEAD")
+}
+
+// checkedOutBranch returns the current branch name, or an error if detached. It
+// reads the full ref, because rev-parse --abbrev-ref prints "heads/<name>" when a
+// tag has the same name as the branch, and without run, which trims spaces that
+// can be part of a name.
+func checkedOutBranch(path string) (string, error) {
+	ref, err := runCommand(localTimeout, path, "", "git", "symbolic-ref", "-q", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("no branch is checked out: %w", err)
+	}
+	branch, ok := strings.CutPrefix(strings.TrimSuffix(ref, "\n"), "refs/heads/")
+	if !ok || branch == "" {
+		return "", errors.New("no branch is checked out")
+	}
+	return branch, nil
 }
 
 // HeadCommit returns the full hash of the commit HEAD points to.
@@ -320,8 +353,31 @@ func Fetch(path string) error {
 	return err
 }
 
-func Pull(path string) (string, error) {
-	return runWithTimeout(networkTimeout, path, "pull", "--ff-only")
+// Pull runs git pull without letting it overwrite ignored files that the new
+// commits track, which it does by default. Git pull has no option for this, but
+// the merge it runs reads the merge options of the checked-out branch, which are
+// set for this one command. Before Git 2.33.1 a configured rebase could still run
+// instead of the merge. The branch must not change while it runs.
+func Pull(path string) error {
+	branch, err := checkedOutBranch(path)
+	if err != nil {
+		return err
+	}
+	key := "branch." + branch + ".mergeOptions"
+	configured, err := run(path, "config", "--default", "", "--get", key)
+	if err != nil {
+		return err
+	}
+	// Configured options could undo or hide the protection, and git ends the key
+	// of a -c setting at the first "=".
+	if configured != "" {
+		return fmt.Errorf("it could overwrite ignored files, because branch %s has its own mergeOptions", branch)
+	}
+	if strings.Contains(branch, "=") {
+		return fmt.Errorf("it could overwrite ignored files, because branch %s has = in its name", branch)
+	}
+	_, err = runWithTimeout(networkTimeout, path, "-c", key+"=--no-overwrite-ignore", "pull", "--ff-only", "--no-rebase")
+	return err
 }
 
 func Push(path string) (string, error) {

@@ -302,6 +302,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := m.reloadRepos()
 		return m, cmd
 
+	case checkoutDoneMsg:
+		m.unlockCheckout(msg.lock)
+		return m.Update(msg.result)
+
 	case browserResultMsg:
 		m.statusMsg = string(msg)
 
@@ -816,7 +820,8 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case detailRemoteBranch:
 				branches := m.detailRemoteBranches()
 				if item.Index < len(branches) && m.detailRepo.Path != "" {
-					return m, launchLazygitOnBranch(m.detailRepo.Path, branches[item.Index].Name)
+					cmd := m.openLazygitOnBranch(m.detailRepo.Path, branches[item.Index].Name)
+					return m, cmd
 				}
 				m.statusMsg = "nothing selected"
 			case detailCIRun:
@@ -828,7 +833,8 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			default:
 				if m.detailRepo.Path != "" {
-					return m, launchLazygit(m.detailRepo.Path)
+					cmd := m.openLazygit(m.detailRepo.Path)
+					return m, cmd
 				}
 				m.statusMsg = "no repo selected"
 			}
@@ -1137,7 +1143,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case tabBranches:
 			if br, ok := m.branchAtCursor(); ok {
 				if path := m.repoPathAtCursor(); path != "" {
-					return m, launchLazygitOnBranch(path, br.Name)
+					cmd := m.openLazygitOnBranch(path, br.Name)
+					return m, cmd
 				}
 				m.statusMsg = checkoutNotLoaded
 				return m, nil
@@ -1183,7 +1190,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = "no repo selected"
 		default:
 			if path := m.repoPathAtCursor(); path != "" {
-				return m, launchLazygit(path)
+				cmd := m.openLazygit(path)
+				return m, cmd
 			}
 			m.statusMsg = "no repo selected"
 		}
@@ -1196,30 +1204,36 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p":
 		// p = git pull the repo for the selected item (all tabs).
 		if path := m.repoPathAtCursor(); path != "" {
+			done, ok := m.lockCheckout(path, "a pull")
+			if !ok {
+				return m, nil
+			}
 			name := repoBaseName(path)
 			m.loading = true
 			m.statusMsg = fmt.Sprintf("Pulling %s...", name)
 			return m, func() tea.Msg {
-				_, err := gitpkg.Pull(path)
-				if err != nil {
-					return statusMsg(fmt.Sprintf("Pull %s failed: %v", name, err))
+				if err := gitpkg.Pull(path); err != nil {
+					return done(warningMsg(fmt.Sprintf("Pull %s failed: %v", name, err)))
 				}
-				return statusMsg(fmt.Sprintf("Pulled %s", name))
+				return done(statusMsg(fmt.Sprintf("Pulled %s", name)))
 			}
 		}
 		m.statusMsg = m.noCheckoutStatus()
 	case "P":
 		// P = git push the repo for the selected item (all tabs).
 		if path := m.repoPathAtCursor(); path != "" {
+			done, ok := m.lockCheckout(path, "a push")
+			if !ok {
+				return m, nil
+			}
 			name := repoBaseName(path)
 			m.loading = true
 			m.statusMsg = fmt.Sprintf("Pushing %s...", name)
 			return m, func() tea.Msg {
-				_, err := gitpkg.Push(path)
-				if err != nil {
-					return statusMsg(fmt.Sprintf("Push %s failed: %v", name, err))
+				if _, err := gitpkg.Push(path); err != nil {
+					return done(warningMsg(fmt.Sprintf("Push %s failed: %v", name, err)))
 				}
-				return statusMsg(fmt.Sprintf("Pushed %s", name))
+				return done(statusMsg(fmt.Sprintf("Pushed %s", name)))
 			}
 		}
 		m.statusMsg = m.noCheckoutStatus()

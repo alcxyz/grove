@@ -1132,6 +1132,24 @@ func TestDetailSelectionFollowsItemAcrossReloads(t *testing.T) {
 	m = result.(Model)
 	check(detailCIRun, "1", "lint-run")
 
+	// The user scrolled away from the cursor: a reload must not scroll back.
+	m.height = 12
+	m.detailCursor, m.detailScroll = 0, 0
+	for range 5 {
+		result, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+		m = result.(Model)
+	}
+	scrolled := m.detailScroll
+	if line := m.detailCursorLine(); scrolled <= line {
+		t.Fatalf("scroll = %d, want the cursor on line %d out of view", scrolled, line)
+	}
+	result, _ = m.Update(runsLoadedMsg{runs: m.runs})
+	m = result.(Model)
+	if m.detailScroll != scrolled {
+		t.Errorf("scroll after reload = %d, want %d", m.detailScroll, scrolled)
+	}
+	m.height = 80
+
 	// The selected run is gone: the cursor stays within the list.
 	m.detailCursor = len(m.detailItems) - 1
 	check(detailCommit, "0", "the-commit")
@@ -1143,5 +1161,25 @@ func TestDetailSelectionFollowsItemAcrossReloads(t *testing.T) {
 	m = result.(Model)
 	if len(m.detailItems) != 0 || m.detailCursor != 0 {
 		t.Errorf("items = %d, cursor = %d; want none", len(m.detailItems), m.detailCursor)
+	}
+}
+
+// The reload that follows a pull or push must not replace the reason it failed.
+func TestFailedPullAndPushKeepTheirMessage(t *testing.T) {
+	for _, key := range []string{"p", "P"} {
+		m := newTestModel()
+		m.loading = false
+		m.showSplash = false
+		m.repos = []model.Repo{{Name: "app", Path: t.TempDir(), Profile: "test"}}
+		result, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if cmd == nil {
+			t.Fatalf("%s started nothing", key)
+		}
+		result, _ = result.Update(cmd())
+		m = result.(Model)
+		result, _ = m.Update(reposLoadedMsg{repos: m.repos, seq: m.reposSeq})
+		if got := result.(Model).statusMsg; !strings.Contains(got, "failed: ") {
+			t.Errorf("status after a failed %s and a reload = %q, want the failure", key, got)
+		}
 	}
 }

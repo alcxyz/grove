@@ -161,6 +161,10 @@ type Model struct {
 	// Per-tab sort: field ("date"|"author"|"subject"|"") + direction
 	tabSort map[tab]tabSortState
 
+	// Checkouts in use by a command that needs the branch to stay the same, or
+	// that changes it. See lockCheckout.
+	locks []*checkoutLock
+
 	// Detail pane and diff requests share one sequence, since only one of the
 	// two is open at a time. viewSeq is the latest request, and viewPending
 	// reports whether its response is still outstanding.

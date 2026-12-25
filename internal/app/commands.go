@@ -578,23 +578,24 @@ func loadDetail(repo model.Repo, profile config.Profile, providers map[string]fo
 	}
 }
 
-// launchLazygit suspends grove and opens lazygit in the given repo directory.
-// When the user exits lazygit the terminal is handed back to grove. If lazygit
-// isn't on PATH or the repo path is missing, the error surfaces as a status
-// message rather than silently returning to the list.
-func launchLazygit(path string) tea.Cmd {
-	if path == "" {
-		return func() tea.Msg { return statusMsg("no repo selected") }
-	}
+// openLazygit suspends grove and opens lazygit in the given repo directory. When
+// the user exits lazygit the terminal is handed back to grove. If the checkout is
+// in use or lazygit isn't on PATH, the status line says so.
+func (m *Model) openLazygit(path string) tea.Cmd {
 	if _, err := exec.LookPath("lazygit"); err != nil {
-		return func() tea.Msg { return statusMsg("lazygit not found on PATH") }
+		m.statusMsg = "lazygit not found on PATH"
+		return nil
+	}
+	done, ok := m.lockCheckout(path, "lazygit")
+	if !ok {
+		return nil
 	}
 	c := exec.Command("lazygit", "-p", path)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
 		if err != nil {
-			return statusMsg(fmt.Sprintf("lazygit exited: %v", err))
+			return done(statusMsg(fmt.Sprintf("lazygit exited: %v", err)))
 		}
-		return statusMsg("back in grove")
+		return done(statusMsg("back in grove"))
 	})
 }
 
@@ -701,47 +702,57 @@ func launchGhDash(path string) tea.Cmd {
 	})
 }
 
-// launchLazygitOnBranch checks out the target branch, opens lazygit, and
-// restores the original checkout when lazygit exits, unless the user moved to
-// another branch inside lazygit.
-func launchLazygitOnBranch(repoPath, targetBranch string) tea.Cmd {
-	if repoPath == "" {
-		return func() tea.Msg { return statusMsg("no repo selected") }
-	}
+// openLazygitOnBranch checks out the target branch, opens lazygit, and restores
+// the original checkout when lazygit exits, unless the user moved to another
+// branch inside lazygit. The checkout stays locked until then.
+func (m *Model) openLazygitOnBranch(repoPath, targetBranch string) tea.Cmd {
 	if _, err := exec.LookPath("lazygit"); err != nil {
-		return func() tea.Msg { return statusMsg("lazygit not found on PATH") }
+		m.statusMsg = "lazygit not found on PATH"
+		return nil
+	}
+	done, ok := m.lockCheckout(repoPath, "lazygit")
+	if !ok {
+		return nil
+	}
+	fail := func(format string, args ...any) tea.Cmd {
+		return func() tea.Msg { return done(warningMsg(fmt.Sprintf(format, args...))) }
 	}
 	origBranch, err := gitpkg.CurrentBranch(repoPath)
 	if err != nil {
-		return func() tea.Msg { return statusMsg(fmt.Sprintf("could not get current branch: %v", err)) }
-	}
-	if origBranch == targetBranch {
-		return launchLazygit(repoPath)
+		return fail("could not get current branch: %v", err)
 	}
 	// A detached HEAD is restored by commit, since "HEAD" names no branch.
 	restoreRef, restoreLabel := origBranch, origBranch
 	if origBranch == "HEAD" {
 		commit, err := gitpkg.HeadCommit(repoPath)
 		if err != nil {
-			return func() tea.Msg { return statusMsg(fmt.Sprintf("could not get current commit: %v", err)) }
+			return fail("could not get current commit: %v", err)
 		}
 		restoreRef, restoreLabel = commit, "detached "+commit[:min(12, len(commit))]
 	}
-	if err := gitpkg.Checkout(repoPath, targetBranch); err != nil {
-		return func() tea.Msg { return statusMsg(fmt.Sprintf("checkout %s failed: %v", targetBranch, err)) }
+	if origBranch != targetBranch {
+		if err := gitpkg.Checkout(repoPath, targetBranch); err != nil {
+			return fail("checkout %s failed: %v", targetBranch, err)
+		}
 	}
 	c := exec.Command("lazygit", "-p", repoPath)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
+		if origBranch == targetBranch {
+			if err != nil {
+				return done(statusMsg(fmt.Sprintf("lazygit exited: %v", err)))
+			}
+			return done(statusMsg("back in grove"))
+		}
 		if cur, curErr := gitpkg.CurrentBranch(repoPath); curErr == nil && cur != targetBranch {
-			return statusMsg(fmt.Sprintf("back in grove (left on %s)", cur))
+			return done(statusMsg(fmt.Sprintf("back in grove (left on %s)", cur)))
 		}
 		if restoreErr := gitpkg.Checkout(repoPath, restoreRef); restoreErr != nil {
-			return warningMsg(fmt.Sprintf("restore %s failed, still on %s: %v", restoreLabel, targetBranch, restoreErr))
+			return done(warningMsg(fmt.Sprintf("restore %s failed, still on %s: %v", restoreLabel, targetBranch, restoreErr)))
 		}
 		if err != nil {
-			return warningMsg(fmt.Sprintf("lazygit exited: %v", err))
+			return done(warningMsg(fmt.Sprintf("lazygit exited: %v", err)))
 		}
-		return statusMsg(fmt.Sprintf("back in grove (restored %s)", restoreLabel))
+		return done(statusMsg(fmt.Sprintf("back in grove (restored %s)", restoreLabel)))
 	})
 }
 

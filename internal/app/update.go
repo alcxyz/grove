@@ -193,9 +193,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		go cache.SavePRs(m.cacheDir, m.cacheKey, msg.prs) //nolint:errcheck
 
 	case branchesLoadedMsg:
-		selected := m.selectionKey()
+		selected, detailSelected := m.selectionKey(), m.detailSelectionKey()
 		m.branches = msg.branches
 		m.restoreSelection(selected)
+		m.restoreDetailSelection(detailSelected)
 		m.setLoadErrors(tabBranches, msg.errors)
 		m.branchesLoadedAt = time.Now()
 		m.loading = false
@@ -221,9 +222,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		go cache.SaveActivity(m.cacheDir, m.cacheKey, msg.commits) //nolint:errcheck
 
 	case runsLoadedMsg:
-		selected := m.selectionKey()
+		selected, detailSelected := m.selectionKey(), m.detailSelectionKey()
 		m.runs = msg.runs
 		m.restoreSelection(selected)
+		m.restoreDetailSelection(detailSelected)
 		m.setLoadErrors(tabCI, msg.errors)
 		m.runsLoadedAt = time.Now()
 		m.loading = false

@@ -10,6 +10,7 @@ import (
 
 	"github.com/alcxyz/grove/internal/config"
 	"github.com/alcxyz/grove/internal/model"
+	"github.com/alcxyz/grove/internal/ui"
 )
 
 // newTestModel returns a Model with sensible defaults for testing.
@@ -1084,5 +1085,63 @@ func TestIssueLabelCycle(t *testing.T) {
 	m = sendKey(m, "x")
 	if len(m.cycleValues) != 1 || m.cycleValues[0] != "ui" || shown() != "3" {
 		t.Errorf("filtered labels = %v showing %q, want ui showing 3", m.cycleValues, shown())
+	}
+}
+
+// Branches and CI runs reload while the detail pane is open. The highlighted
+// line and the item that o and Space act on have to stay the same.
+func TestDetailSelectionFollowsItemAcrossReloads(t *testing.T) {
+	repo := model.Repo{Name: "app", Path: "/tmp/app", Profile: "test"}
+	branch := func(name string) model.BranchInfo {
+		return model.BranchInfo{Repo: "org/app", RepoPath: repo.Path, Profile: "test", Name: name}
+	}
+	run := func(id int64, name string) model.WorkflowRun {
+		return model.WorkflowRun{Repo: "org/app", RepoPath: repo.Path, Profile: "test", RunID: id, WorkflowName: name, Status: "completed"}
+	}
+	m := newTestModel()
+	m.width, m.height = 160, 80
+	m.showSplash = false
+	m.repos = []model.Repo{repo}
+	m.branches = []model.BranchInfo{branch("feat-b")}
+	m.runs = []model.WorkflowRun{run(1, "lint-run")}
+	m.startDetail(repo)
+	result, _ := m.Update(detailLoadedMsg{seq: m.viewSeq, commits: []model.Commit{{Hash: "aaa", Subject: "the-commit"}}})
+	m = result.(Model)
+
+	// check asserts that the selected item is id and is on a line showing text.
+	check := func(section detailSect, id, text string) {
+		t.Helper()
+		item := m.detailItems[m.detailCursor]
+		if key := m.detailItemKey(item); item.Section != section || !strings.HasSuffix(key, "\x00"+id) {
+			t.Fatalf("selected item = %+v (%q), want section %d id %s", item, key, section, id)
+		}
+		content := ui.RenderRepoDetail(repo, m.detailCommits, nil, nil, nil, m.detailRemoteBranches(), m.detailCIRuns(), m.detailStats, m.detailErrs, 150, -1)
+		if line := strings.Split(content, "\n")[item.Line]; !strings.Contains(line, text) {
+			t.Fatalf("selected line = %q, want it to show %s", line, text)
+		}
+	}
+	check(detailRemoteBranch, "feat-b", "feat-b")
+
+	result, _ = m.Update(branchesLoadedMsg{branches: []model.BranchInfo{branch("feat-a"), branch("feat-b")}})
+	m = result.(Model)
+	check(detailRemoteBranch, "feat-b", "feat-b")
+
+	m.detailCursor = 2
+	check(detailCIRun, "1", "lint-run")
+	result, _ = m.Update(runsLoadedMsg{runs: []model.WorkflowRun{run(2, "test-run"), run(1, "lint-run")}})
+	m = result.(Model)
+	check(detailCIRun, "1", "lint-run")
+
+	// The selected run is gone: the cursor stays within the list.
+	m.detailCursor = len(m.detailItems) - 1
+	check(detailCommit, "0", "the-commit")
+	result, _ = m.Update(runsLoadedMsg{})
+	m = result.(Model)
+	check(detailCommit, "0", "the-commit")
+	m.detailCommits, m.branches = nil, nil
+	result, _ = m.Update(runsLoadedMsg{})
+	m = result.(Model)
+	if len(m.detailItems) != 0 || m.detailCursor != 0 {
+		t.Errorf("items = %d, cursor = %d; want none", len(m.detailItems), m.detailCursor)
 	}
 }

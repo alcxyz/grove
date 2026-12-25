@@ -23,8 +23,8 @@ func TestRepoDerivedMapsUseProfileScopedLocalIdentity(t *testing.T) {
 		},
 	}
 
-	githubKey := repoDataKey("github", "shared")
-	forgejoKey := repoDataKey("forgejo", "shared")
+	githubKey := model.CheckoutKey("github", "shared", "/tmp/github/shared")
+	forgejoKey := model.CheckoutKey("forgejo", "shared", "/tmp/forgejo/shared")
 
 	if got := m.repoPRCounts()[githubKey]; got != 1 {
 		t.Fatalf("github PR count = %d, want 1", got)
@@ -43,6 +43,33 @@ func TestRepoDerivedMapsUseProfileScopedLocalIdentity(t *testing.T) {
 	}
 	if got := m.repoLatestCI()[forgejoKey]; got != "failure" {
 		t.Fatalf("forgejo CI = %q, want failure", got)
+	}
+}
+
+func TestDashboardCountsKeepSameNamedReposApart(t *testing.T) {
+	m := newTestModel()
+	m.width, m.height = 160, 40
+	m.activeTab = tabDashboard
+	m.repos = []model.Repo{
+		{Name: "app", Path: "/src/one/app", Profile: "test", Branch: "one"},
+		{Name: "app", Path: "/src/two/app", Profile: "test", Branch: "two"},
+	}
+	m.prs = []model.PR{{Repo: "org/app", RepoPath: "/src/one/app", Profile: "test"}}
+	m.runs = []model.WorkflowRun{
+		{Repo: "org/app", RepoPath: "/src/one/app", Profile: "test", Status: "completed", Conclusion: "success"},
+		{Repo: "org/app", RepoPath: "/src/two/app", Profile: "test", Status: "completed", Conclusion: "failure"},
+	}
+	ci := m.repoLatestCI()
+	if one, two := ci[m.repos[0].Key()], ci[m.repos[1].Key()]; one != "success" || two != "failure" {
+		t.Errorf("CI = %q, %q; want success, failure", one, two)
+	}
+	prs := m.repoPRCounts()
+	if one, two := prs[m.repos[0].Key()], prs[m.repos[1].Key()]; one != 1 || two != 0 {
+		t.Errorf("PR counts = %d, %d; want 1, 0", one, two)
+	}
+	m.showSplash = false
+	if view := m.View(); strings.Count(view, "✗") != 1 {
+		t.Errorf("dashboard should show one failing repo:\n%s", view)
 	}
 }
 

@@ -654,7 +654,7 @@ func (m Model) blockHighlightValue() string {
 		}
 		ciConclusion := map[string]string{}
 		for _, r := range m.runs {
-			key := repoDataKey(r.Profile, localRepoName(r.Repo, r.RepoPath))
+			key := model.CheckoutKey(r.Profile, r.Repo, r.RepoPath)
 			if _, seen := ciConclusion[key]; !seen {
 				if r.Status != "completed" {
 					ciConclusion[key] = "running"
@@ -666,7 +666,7 @@ func (m Model) blockHighlightValue() string {
 		for _, g := range m.groupedRepos() {
 			for _, r := range g.Repos {
 				if flat == m.cursor {
-					s := ciConclusion[modelRepoKey(r)]
+					s := ciConclusion[r.Key()]
 					if s == "" {
 						s = "—"
 					}
@@ -841,7 +841,7 @@ func (m *Model) jumpSubject(dir int) {
 		// Build a CI-conclusion lookup (runs are sorted newest-first).
 		ciConclusion := map[string]string{}
 		for _, r := range m.runs {
-			key := repoDataKey(r.Profile, localRepoName(r.Repo, r.RepoPath))
+			key := model.CheckoutKey(r.Profile, r.Repo, r.RepoPath)
 			if _, seen := ciConclusion[key]; !seen {
 				if r.Status != "completed" {
 					ciConclusion[key] = "running"
@@ -853,7 +853,7 @@ func (m *Model) jumpSubject(dir int) {
 		last := ""
 		for _, g := range m.groupedRepos() {
 			for j, r := range g.Repos {
-				status := ciConclusion[modelRepoKey(r)]
+				status := ciConclusion[r.Key()]
 				if status == "" {
 					status = "—"
 				}
@@ -1161,7 +1161,7 @@ func (m Model) selectionKeys() []string {
 	case tabDashboard:
 		for _, g := range m.groupedRepos() {
 			for _, r := range g.Repos {
-				keys = append(keys, modelRepoKey(r)+"\x00"+r.Path)
+				keys = append(keys, r.Key())
 			}
 		}
 	case tabPRs:
@@ -1488,6 +1488,55 @@ func (m *Model) buildDetailItems() {
 		if si < len(sections)-1 {
 			line++
 		}
+	}
+}
+
+// detailItemKey identifies a detail item. Branches and CI runs reload while the
+// pane is open, so their position does not identify them.
+func (m Model) detailItemKey(item detailItem) string {
+	id := strconv.Itoa(item.Index)
+	switch item.Section {
+	case detailRemoteBranch:
+		br := m.detailRemoteBranches()[item.Index]
+		id = repoItemKey(br.Profile, br.RepoPath, br.Name)
+	case detailCIRun:
+		r := m.detailCIRuns()[item.Index]
+		id = repoItemKey(r.Profile, r.RepoPath, strconv.FormatInt(r.RunID, 10))
+	}
+	return strconv.Itoa(int(item.Section)) + "\x00" + id
+}
+
+// detailSelectionKey returns the key of the selected detail item, or "" when
+// there is none.
+func (m Model) detailSelectionKey() string {
+	if !m.showDetail || m.detailCursor < 0 || m.detailCursor >= len(m.detailItems) {
+		return ""
+	}
+	return m.detailItemKey(m.detailItems[m.detailCursor])
+}
+
+// restoreDetailSelection rebuilds the detail items after a reload changed the
+// sections, and moves the cursor back onto the item identified by key. If that
+// item is gone, the cursor stays at its position, clamped to the new list. The view follows the
+// cursor unless the user had scrolled away from it.
+func (m *Model) restoreDetailSelection(key string) {
+	if !m.showDetail {
+		return
+	}
+	line := m.detailCursorLine()
+	cursorVisible := line >= m.detailScroll && line < m.detailScroll+m.contentHeight()
+	m.buildDetailItems()
+	m.detailCursor = max(0, min(m.detailCursor, len(m.detailItems)-1))
+	for i, item := range m.detailItems {
+		if key != "" && m.detailItemKey(item) == key {
+			m.detailCursor = i
+			break
+		}
+	}
+	if cursorVisible {
+		m.adjustDetailScroll()
+	} else {
+		m.clampDetailScroll()
 	}
 }
 

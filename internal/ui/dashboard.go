@@ -299,10 +299,8 @@ func renderRepoRow(r model.Repo, selected bool, prCount, branchCount, issueCount
 	return row
 }
 
-func repoMetricKey(r model.Repo) string {
-	return r.Profile + "\x00" + r.Name
-}
-
+// RenderDashboard draws the repo table. The count and status maps are keyed by
+// model.Repo.Key.
 func RenderDashboard(groups []RepoGroup, cursor, width, scrollOffset, maxLines int, prCounts, branchCounts, issueCounts map[string]int, ciStatus map[string]string, hlField, hlValue string) string {
 	total := 0
 	for _, g := range groups {
@@ -338,7 +336,7 @@ func RenderDashboard(groups []RepoGroup, cursor, width, scrollOffset, maxLines i
 			sw.writeLine(groupHeader(g.Name, width))
 		}
 		for _, r := range g.Repos {
-			key := repoMetricKey(r)
+			key := r.Key()
 			sw.writeLine(renderRepoRow(r, flatIdx == cursor, prCounts[key], branchCounts[key], issueCounts[key], ciStatus[key], hlField, hlValue, nameW, branchW, authorW, agoW))
 			flatIdx++
 		}

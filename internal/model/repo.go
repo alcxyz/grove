@@ -16,6 +16,21 @@ type Repo struct {
 	StatusErr  string // why git status could not be read; Dirty, Ahead and Behind are then unknown
 }
 
+// Key identifies the checkout of r; see CheckoutKey.
+func (r Repo) Key() string {
+	return CheckoutKey(r.Profile, r.Name, r.Path)
+}
+
+// CheckoutKey identifies the checkout a row belongs to within its profile. Two
+// checkouts can share a name, so the path identifies it. Rows of repos without a
+// checkout have no path and use the repo name.
+func CheckoutKey(profile, repo, path string) string {
+	if path != "" {
+		return profile + "\x00" + path
+	}
+	return profile + "\x00" + repo
+}
+
 type PR struct {
 	Repo           string
 	RepoPath       string

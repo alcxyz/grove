@@ -88,7 +88,7 @@ func (m Model) infoBarParts() []string {
 		branches := m.filteredBranches()
 		repos := map[string]struct{}{}
 		for _, br := range branches {
-			repos[repoDataKey(br.Profile, localRepoName(br.Repo, br.RepoPath))] = struct{}{}
+			repos[model.CheckoutKey(br.Profile, br.Repo, br.RepoPath)] = struct{}{}
 		}
 		parts = append(parts,
 			fmt.Sprintf("%d branches", len(branches)),
@@ -109,7 +109,7 @@ func (m Model) infoBarParts() []string {
 		repos := map[string]struct{}{}
 		failed := 0
 		for _, r := range runs {
-			repos[repoDataKey(r.Profile, localRepoName(r.Repo, r.RepoPath))] = struct{}{}
+			repos[model.CheckoutKey(r.Profile, r.Repo, r.RepoPath)] = struct{}{}
 			if r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "startup_failure" {
 				failed++
 			}
@@ -125,7 +125,7 @@ func (m Model) infoBarParts() []string {
 		issues := m.filteredIssues()
 		repos := map[string]struct{}{}
 		for _, iss := range issues {
-			repos[repoDataKey(iss.Profile, localRepoName(iss.Repo, iss.RepoPath))] = struct{}{}
+			repos[model.CheckoutKey(iss.Profile, iss.Repo, iss.RepoPath)] = struct{}{}
 		}
 		parts = append(parts,
 			fmt.Sprintf("%d issues", len(issues)),
@@ -137,7 +137,7 @@ func (m Model) infoBarParts() []string {
 		overdue := 0
 		now := time.Now()
 		for _, ms := range milestones {
-			repos[repoDataKey(ms.Profile, localRepoName(ms.Repo, ms.RepoPath))] = struct{}{}
+			repos[model.CheckoutKey(ms.Profile, ms.Repo, ms.RepoPath)] = struct{}{}
 			if ms.DueOn != nil && ms.DueOn.Before(now) && ms.State != "closed" {
 				overdue++
 			}
@@ -324,20 +324,20 @@ func (m Model) View() string {
 			b.WriteString(ui.RenderDependencyWarnings(m.depWarnings, depWarningLimit))
 			prCounts := map[string]int{}
 			for _, pr := range m.prs {
-				prCounts[repoDataKey(pr.Profile, localRepoName(pr.Repo, pr.RepoPath))]++
+				prCounts[model.CheckoutKey(pr.Profile, pr.Repo, pr.RepoPath)]++
 			}
 			branchCounts := map[string]int{}
 			for _, br := range m.branches {
-				branchCounts[repoDataKey(br.Profile, localRepoName(br.Repo, br.RepoPath))]++
+				branchCounts[model.CheckoutKey(br.Profile, br.Repo, br.RepoPath)]++
 			}
 			issueCounts := map[string]int{}
 			for _, iss := range m.issues {
-				issueCounts[repoDataKey(iss.Profile, localRepoName(iss.Repo, iss.RepoPath))]++
+				issueCounts[model.CheckoutKey(iss.Profile, iss.Repo, iss.RepoPath)]++
 			}
 			// Latest CI run per repo (runs are sorted newest-first)
 			ciStatus := map[string]string{}
 			for _, r := range m.runs {
-				key := repoDataKey(r.Profile, localRepoName(r.Repo, r.RepoPath))
+				key := model.CheckoutKey(r.Profile, r.Repo, r.RepoPath)
 				if _, seen := ciStatus[key]; !seen {
 					ciStatus[key] = ui.CIStatusIcon(r.Status, r.Conclusion)
 				}

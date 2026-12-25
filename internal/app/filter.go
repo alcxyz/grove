@@ -24,14 +24,6 @@ func localRepoName(repo, repoPath string) string {
 	return repoBaseName(repo)
 }
 
-func repoDataKey(profile, repoName string) string {
-	return profile + "\x00" + repoName
-}
-
-func modelRepoKey(r model.Repo) string {
-	return repoDataKey(r.Profile, r.Name)
-}
-
 // cyclePrefix extracts the grouping key for subject-field cycling.
 // Splits on the first space or slash so that:
 //   - "feat: add login"  → "feat:"
@@ -63,30 +55,30 @@ func normalizeCI(status, conclusion string) string {
 	}
 }
 
-// repoPRCounts returns open PR counts keyed by profile + local repo name.
+// repoPRCounts returns open PR counts keyed by checkout.
 func (m Model) repoPRCounts() map[string]int {
 	counts := map[string]int{}
 	for _, pr := range m.prs {
-		counts[repoDataKey(pr.Profile, localRepoName(pr.Repo, pr.RepoPath))]++
+		counts[model.CheckoutKey(pr.Profile, pr.Repo, pr.RepoPath)]++
 	}
 	return counts
 }
 
-// repoBranchCounts returns remote branch counts keyed by profile + local repo name.
+// repoBranchCounts returns remote branch counts keyed by checkout.
 func (m Model) repoBranchCounts() map[string]int {
 	counts := map[string]int{}
 	for _, br := range m.branches {
-		counts[repoDataKey(br.Profile, localRepoName(br.Repo, br.RepoPath))]++
+		counts[model.CheckoutKey(br.Profile, br.Repo, br.RepoPath)]++
 	}
 	return counts
 }
 
-// repoLatestCI returns the latest normalised CI conclusion keyed by profile +
-// local repo name (runs are assumed newest-first so the first entry per repo wins).
+// repoLatestCI returns the latest normalised CI conclusion keyed by
+// checkout (runs are assumed newest-first so the first entry per repo wins).
 func (m Model) repoLatestCI() map[string]string {
 	ci := map[string]string{}
 	for _, r := range m.runs {
-		key := repoDataKey(r.Profile, localRepoName(r.Repo, r.RepoPath))
+		key := model.CheckoutKey(r.Profile, r.Repo, r.RepoPath)
 		if _, seen := ci[key]; !seen {
 			ci[key] = normalizeCI(r.Status, r.Conclusion)
 		}
@@ -353,7 +345,7 @@ func (m Model) filteredRepos() []model.Repo {
 		}
 		if prCounts != nil {
 			bucket := "no PRs"
-			if prCounts[modelRepoKey(r)] > 0 {
+			if prCounts[r.Key()] > 0 {
 				bucket = "has PRs"
 			}
 			if !m.cycleMatch("prcount", bucket) {
@@ -362,7 +354,7 @@ func (m Model) filteredRepos() []model.Repo {
 		}
 		if brCounts != nil {
 			bucket := "no branches"
-			if brCounts[modelRepoKey(r)] > 0 {
+			if brCounts[r.Key()] > 0 {
 				bucket = "has branches"
 			}
 			if !m.cycleMatch("brcount", bucket) {
@@ -370,7 +362,7 @@ func (m Model) filteredRepos() []model.Repo {
 			}
 		}
 		if ciMap != nil {
-			if !m.cycleMatch("ci", ciMap[modelRepoKey(r)]) {
+			if !m.cycleMatch("ci", ciMap[r.Key()]) {
 				continue
 			}
 		}
@@ -383,22 +375,22 @@ func (m Model) filteredRepos() []model.Repo {
 		pc := m.repoPRCounts()
 		sort.SliceStable(out, func(i, j int) bool {
 			if asc {
-				return pc[modelRepoKey(out[i])] < pc[modelRepoKey(out[j])]
+				return pc[out[i].Key()] < pc[out[j].Key()]
 			}
-			return pc[modelRepoKey(out[i])] > pc[modelRepoKey(out[j])]
+			return pc[out[i].Key()] > pc[out[j].Key()]
 		})
 	case "brcount":
 		bc := m.repoBranchCounts()
 		sort.SliceStable(out, func(i, j int) bool {
 			if asc {
-				return bc[modelRepoKey(out[i])] < bc[modelRepoKey(out[j])]
+				return bc[out[i].Key()] < bc[out[j].Key()]
 			}
-			return bc[modelRepoKey(out[i])] > bc[modelRepoKey(out[j])]
+			return bc[out[i].Key()] > bc[out[j].Key()]
 		})
 	case "ci":
 		cm := m.repoLatestCI()
 		sort.SliceStable(out, func(i, j int) bool {
-			ci, cj := cm[modelRepoKey(out[i])], cm[modelRepoKey(out[j])]
+			ci, cj := cm[out[i].Key()], cm[out[j].Key()]
 			if asc {
 				return ci < cj
 			}
@@ -962,7 +954,7 @@ func (m Model) collectCycleValues(field string) []string {
 			seenNone, seenAny := false, false
 			for _, r := range m.repos {
 				if inProfile(r.Profile) && match(r.Name, r.Branch, r.LastAuthor) {
-					if pc[modelRepoKey(r)] == 0 {
+					if pc[r.Key()] == 0 {
 						seenNone = true
 					} else {
 						seenAny = true
@@ -981,7 +973,7 @@ func (m Model) collectCycleValues(field string) []string {
 			seenNone, seenAny := false, false
 			for _, r := range m.repos {
 				if inProfile(r.Profile) && match(r.Name, r.Branch, r.LastAuthor) {
-					if bc[modelRepoKey(r)] == 0 {
+					if bc[r.Key()] == 0 {
 						seenNone = true
 					} else {
 						seenAny = true
@@ -999,7 +991,7 @@ func (m Model) collectCycleValues(field string) []string {
 			cm := m.repoLatestCI()
 			for _, r := range m.repos {
 				if inProfile(r.Profile) && match(r.Name, r.Branch, r.LastAuthor) {
-					add(cm[modelRepoKey(r)])
+					add(cm[r.Key()])
 				}
 			}
 		default:

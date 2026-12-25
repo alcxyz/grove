@@ -4,7 +4,7 @@
 
 # Named profiles — each has its own default forge owner (org or username),
 # one or more repo directories, prefix filters, and groups.
-# Switch between profiles with < / > in the dashboard.
+# Switch between profiles with H / L in the dashboard.
 profiles:
   # Personal profile: owner = your default forge username enables PR/branch tracking.
   # prefixes: [] matches ALL repos found under base_paths.

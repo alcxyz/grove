@@ -86,7 +86,7 @@ yay -S grove-tui-bin
 
 ### Build from source
 
-Requires Go 1.22+. Forgejo-backed profiles support `auth_mode: token` (default) with `token_file`, and `auth_mode: tea` for environments where an authenticated `tea` CLI is preferred. GitHub-backed profiles support `auth_mode: token` (default) with `token_file`, `GH_TOKEN`, or `GITHUB_TOKEN`, and `auth_mode: gh` for environments where an authenticated `gh` CLI is available but PATs are blocked. Azure DevOps-backed profiles use the Azure CLI DevOps extension (`az repos ...`) and require `project` in config.
+Requires Go 1.26.1+. Forgejo-backed profiles support `auth_mode: token` (default) with `token_file`, and `auth_mode: tea` for environments where an authenticated `tea` CLI is preferred. GitHub-backed profiles support `auth_mode: token` (default) with `token_file`, `GH_TOKEN`, or `GITHUB_TOKEN`, and `auth_mode: gh` for environments where an authenticated `gh` CLI is available but PATs are blocked. Azure DevOps-backed profiles use the Azure CLI DevOps extension (`az repos ...`) and require `project` in config.
 
 For GitHub private repos or higher rate limits, use a fine-grained PAT scoped to the specific GitHub-facing repositories. Grove only needs read-only repository permissions for the configured concerns: Metadata, Pull requests, Issues and milestones, Actions, Commit statuses, and Contents when GitHub is the code remote for branch/commit metadata.
 
@@ -187,7 +187,7 @@ screensaver_secs: 300
 
 Groups support two matching strategies: `match` matches against the repo name (prefix or substring), and `match_path` matches against the repo's filesystem path (prefix). Both can be used on the same group — either matching puts the repo in that group. First matching group wins; unmatched repos go to "other".
 
-`base_paths` scan immediate child directories for git repositories. `repo_paths` adds exact repository directories, which is useful for one-off repos that belong to a profile but live inside another profile's directory tree. `exclude_paths` and `exclude_repos` omit nested directories or specific local repo names from a profile. Relative paths, including `match_path`, resolve against the directory grove starts in.
+`base_paths` scan immediate child directories for git repositories. `repo_paths` adds exact repository directories, which is useful for one-off repos that belong to a profile but live inside another profile's directory tree. `exclude_paths` and `exclude_repos` omit nested directories or specific local repo names from a profile. Relative paths, including `match_path`, resolve against the directory grove starts in. A profile with neither `base_paths` nor `repo_paths` scans that directory. A `base_paths` entry that is not a directory on this machine is skipped with a warning, and nothing else is scanned in its place.
 
 Remote resolution is concern-specific:
 

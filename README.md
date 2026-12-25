@@ -27,7 +27,7 @@ TUI for multi-repo git forge monitoring across GitHub, Forgejo, and Azure DevOps
 - **Diff viewer**: scrollable inline `git show` output with syntax colouring; respects your configured diff pager (`delta`, `bat`); navigate between commits with `[` / `]` and between files with `{` / `}`
 - **External tools**: `space` opens diffnav (commits) or lazygit (repos) based on context; `e` opens `$EDITOR` / nvim at repo root
 - **Grouped / flat view**: toggle between config-defined groups and a flat sorted list
-- **Cycle filters**: quickly narrow by author, subject prefix, repository, or date bucket
+- **Cycle filters**: quickly narrow by author, subject prefix, repository, date bucket, or issue label
 - **Sort**: ascending/descending by date, author, subject/name, or repository
 - **Block-jump navigation**: jump between repo blocks `[ ]`, subject blocks `( )`, or config groups `{ }`
 - **Mouse support**: scroll wheel, click to select, tab-bar clicks, double-click to open
@@ -250,7 +250,7 @@ grove ~/dir1 ~/dir2
 | `s` / `S` | Cycle by subject prefix, sort by name / title                                             |
 | `a` / `A` | Cycle by repository, sort by repository                                                   |
 | `f` / `F` | Cycle by date, sort by date / updated                                                     |
-| `x` / `X` | Cycle / sort by **PR count** (tab 1) / **review status** (tab 2) / **has-PR** (tab 4) / **state** (tab 7) |
+| `x` / `X` | Cycle / sort by **PR count** (tab 1) / **review status** (tab 2) / **has-PR** (tab 4) / **state** (tab 7); `x` cycles by **label** (tab 6) |
 | `c` / `C` | Cycle / sort by **branch count** (tab 1) / **merged** (tab 4) / **branch prefix** (tab 3) / **due date** (tab 7) |
 | `v` / `V` | Cycle / sort by **CI status** (tabs 1, 3) / **checks result** (tab 2)                     |
 

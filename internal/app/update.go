@@ -1018,7 +1018,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.doCycleFilter("repo")
 	case "f":
 		m.doCycleFilter("date")
-	// x/X — PR column: PR count (tab 1) · ReviewDecision (tab 2) · has-PR (tab 3)
+	// x/X — PR column: PR count (tab 1) · ReviewDecision (tab 2) · has-PR (tab 4) ·
+	// label (tab 6, x only) · state (tab 7)
 	case "x":
 		switch m.activeTab {
 		case tabDashboard:
@@ -1027,6 +1028,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.doCycleFilter("review")
 		case tabBranches:
 			m.doCycleFilter("prcount")
+		case tabIssues:
+			m.doCycleFilter("label")
 		case tabMilestones:
 			m.doCycleFilter("state")
 		}

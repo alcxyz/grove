@@ -727,7 +727,8 @@ func (m Model) filteredActivity() []model.Commit {
 func (m Model) filteredIssues() []model.Issue {
 	q := strings.ToLower(m.filterQuery)
 	ts := m.tabSort[tabIssues]
-	hasCycle := m.cycleField == "author" || m.cycleField == "subject" || m.cycleField == "repo" || m.cycleField == "date"
+	hasCycle := m.cycleField == "author" || m.cycleField == "subject" || m.cycleField == "repo" ||
+		m.cycleField == "date" || m.cycleField == "label"
 	profileFilter := m.activeProfile >= 0 && m.activeProfile < len(m.cfg.Profiles)
 	if q == "" && !hasCycle && ts.Field == "" && !profileFilter {
 		return m.issues
@@ -761,6 +762,9 @@ func (m Model) filteredIssues() []model.Issue {
 			continue
 		}
 		if !m.cycleMatchDate(iss.UpdatedAt) {
+			continue
+		}
+		if !m.cycleMatchAny("label", iss.Labels) {
 			continue
 		}
 		out = append(out, iss)
@@ -873,6 +877,20 @@ func (m Model) cycleMatch(field, value string) bool {
 		return cyclePrefix(value) == target
 	}
 	return value == target
+}
+
+// cycleMatchAny returns true if any of values passes the active cycle filter
+// for field, or if that field is not being cycled.
+func (m Model) cycleMatchAny(field string, values []string) bool {
+	if m.cycleField != field || m.cycleIdx < 0 || m.cycleIdx >= len(m.cycleValues) {
+		return true
+	}
+	for _, v := range values {
+		if m.cycleMatch(field, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // cycleMatchDate returns true if t falls in the active date bucket (when
@@ -1101,6 +1119,10 @@ func (m Model) collectCycleValues(field string) []string {
 				add(cyclePrefix(iss.Title))
 			case "repo":
 				add(localRepoName(iss.Repo, iss.RepoPath))
+			case "label":
+				for _, label := range iss.Labels {
+					add(label)
+				}
 			}
 		}
 	case tabMilestones:

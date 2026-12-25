@@ -414,7 +414,7 @@ var helpPages = [2][]struct {
 			{"s / S", "cycle by subject  ·  sort ↑↓ by name/title"},
 			{"a / A", "cycle by repository  ·  sort ↑↓ by repository  (tabs 2–7)"},
 			{"f / F", "cycle by date  ·  sort ↑↓ by date/updated"},
-			{"x / X", "cycle · sort  PR count / review / state  (tabs 1 2 4 7)"},
+			{"x / X", "cycle · sort  PR count / review / state  (tabs 1 2 4 7)  ·  cycle label  (tab 6)"},
 			{"c / C", "cycle · sort  branch count / branch / merged / due  (tabs 1 3 4 7)"},
 			{"v / V", "cycle · sort  CI status / checks result  (tabs 1 2 3)"},
 		}},

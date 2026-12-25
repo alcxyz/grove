@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -982,5 +983,46 @@ func TestBlinkLoopRunsWithSplashClosed(t *testing.T) {
 	}
 	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("!")}); cmd != nil {
 		t.Error("opening the splash should not start another blink loop")
+	}
+}
+
+func TestIssueLabelCycle(t *testing.T) {
+	m := newTestModel()
+	m.loading = false
+	m.grouped = false
+	m.activeTab = tabIssues
+	m.issues = []model.Issue{
+		{Repo: "org/a", Number: 1, Labels: []string{"bug", "ui"}, Profile: "test"},
+		{Repo: "org/a", Number: 2, Labels: []string{"docs"}, Profile: "test"},
+		{Repo: "org/b", Number: 3, Labels: []string{"ui"}, Profile: "test"},
+		{Repo: "org/b", Number: 4, Profile: "test"},
+	}
+	shown := func() string {
+		var numbers []string
+		for _, iss := range m.filteredIssues() {
+			numbers = append(numbers, strconv.Itoa(iss.Number))
+		}
+		return strings.Join(numbers, " ")
+	}
+
+	// Each label once, then back to all issues.
+	for _, want := range []struct{ label, numbers string }{
+		{"bug", "1"}, {"docs", "2"}, {"ui", "1 3"}, {"", "1 2 3 4"},
+	} {
+		m = sendKey(m, "x")
+		label := ""
+		if m.cycleIdx >= 0 && m.cycleIdx < len(m.cycleValues) {
+			label = m.cycleValues[m.cycleIdx]
+		}
+		if label != want.label || shown() != want.numbers {
+			t.Errorf("label %q shows issues %q, want %q showing %q", label, shown(), want.label, want.numbers)
+		}
+	}
+
+	// The text filter limits which labels are offered.
+	m.filterQuery = "org/b"
+	m = sendKey(m, "x")
+	if len(m.cycleValues) != 1 || m.cycleValues[0] != "ui" || shown() != "3" {
+		t.Errorf("filtered labels = %v showing %q, want ui showing 3", m.cycleValues, shown())
 	}
 }

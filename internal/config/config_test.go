@@ -271,6 +271,28 @@ func TestCacheKey_ChangesOnProfileRepoPathsChange(t *testing.T) {
 	}
 }
 
+func TestCacheKey_ChangesOnBasePathsChange(t *testing.T) {
+	c1 := Config{Profiles: []Profile{{Owner: "acme", BasePaths: []string{"/src/a", "/src/b"}}}}
+	c2 := Config{Profiles: []Profile{{Owner: "acme", BasePaths: []string{"/src/a"}}}}
+	if c1.CacheKey() == c2.CacheKey() {
+		t.Error("CacheKey should differ when the scanned base paths differ")
+	}
+	c2.Profiles[0].BasePaths = []string{"/src/b", "/src/a"}
+	if c1.CacheKey() != c2.CacheKey() {
+		t.Error("CacheKey should not depend on base path order")
+	}
+}
+
+func TestCacheKey_ChangesOnGroupOrder(t *testing.T) {
+	svc := Group{Name: "svc", Match: "svc-", Code: Remote{Owner: "one"}}
+	api := Group{Name: "api", Match: "api", Code: Remote{Owner: "two"}}
+	c1 := Config{Profiles: []Profile{{Owner: "acme", Groups: []Group{svc, api}}}}
+	c2 := Config{Profiles: []Profile{{Owner: "acme", Groups: []Group{api, svc}}}}
+	if c1.CacheKey() == c2.CacheKey() {
+		t.Error("CacheKey should differ when the first matching group for svc-api differs")
+	}
+}
+
 func TestCacheKey_ChangesOnRemoteProjectChange(t *testing.T) {
 	c1 := Config{Profiles: []Profile{{
 		Name:    "ado",

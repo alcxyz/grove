@@ -339,7 +339,9 @@ func (c Config) GroupOrder(name string) int {
 }
 
 // CacheKey returns a stable string that identifies the shape of this config.
-// If org or prefixes change, the key changes and cached data is invalidated.
+// It covers the scanned paths as resolved at startup, including paths given on
+// the command line. Groups and repo overrides keep their configured order,
+// because the first match decides a repo's remotes.
 func (c Config) CacheKey() string {
 	var parts []string
 	for _, p := range c.Profiles {
@@ -352,6 +354,8 @@ func (c Config) CacheKey() string {
 }
 
 func (p Profile) cacheKeyPart(prefixes string) string {
+	basePaths := append([]string(nil), p.BasePaths...)
+	sort.Strings(basePaths)
 	repoPaths := append([]string(nil), p.RepoPaths...)
 	sort.Strings(repoPaths)
 	excludePaths := append([]string(nil), p.ExcludePaths...)
@@ -369,7 +373,6 @@ func (p Profile) cacheKeyPart(prefixes string) string {
 			g.CI.Key(),
 		}, "|"))
 	}
-	sort.Strings(groupParts)
 	var repoParts []string
 	for _, r := range p.Repos {
 		repoParts = append(repoParts, strings.Join([]string{
@@ -379,13 +382,13 @@ func (p Profile) cacheKeyPart(prefixes string) string {
 			r.CI.Key(),
 		}, "|"))
 	}
-	sort.Strings(repoParts)
 	return strings.Join([]string{
 		p.Name,
 		p.codeDefaults().Key(),
 		p.Social.Key(),
 		p.CI.Key(),
 		prefixes,
+		strings.Join(basePaths, ","),
 		strings.Join(repoPaths, ","),
 		strings.Join(excludePaths, ","),
 		strings.Join(excludeRepos, ","),

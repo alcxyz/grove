@@ -19,6 +19,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	setenv("GIT_CONFIG_NOSYSTEM", "1")
+	setenv("GIT_CEILING_DIRECTORIES", os.TempDir()) // which can be inside a checkout
 	setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	setenv("XDG_CONFIG_HOME", os.DevNull) // holds the default git/ignore
 	os.Exit(m.Run())

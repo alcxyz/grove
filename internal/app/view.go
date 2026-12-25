@@ -98,7 +98,7 @@ func (m Model) infoBarParts() []string {
 		commits := m.filteredActivity()
 		repos := map[string]struct{}{}
 		for _, c := range commits {
-			repos[c.Repo] = struct{}{}
+			repos[c.RepoPath] = struct{}{}
 		}
 		parts = append(parts,
 			fmt.Sprintf("%d commits", len(commits)),

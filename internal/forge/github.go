@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -52,6 +53,96 @@ func NewGitHubProvider(cfg ProviderConfig) *GitHubProvider {
 		cloneProto: proto,
 		sshHost:    cfg.SSHHost,
 	}
+}
+
+// ghHostLookup finds the default host of the gh CLI, which can be an enterprise
+// server. Requests, clones and links must all use it: another host would get the
+// names of private repos. All providers share one lookup, so the host stays the same
+// for as long as grove runs, even if the logins of gh change.
+type ghHostLookup struct {
+	mu   sync.Mutex
+	host string
+	err  error
+	at   time.Time // of err
+}
+
+var ghHost = &ghHostLookup{}
+
+// ghHostRetry is how long a failed lookup is reused, so that the many requests of
+// one refresh do not each repeat it.
+const ghHostRetry = 30 * time.Second
+
+func (l *ghHostLookup) get() (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.host != "" {
+		return l.host, nil
+	}
+	if l.err != nil && time.Since(l.at) < ghHostRetry {
+		return "", l.err
+	}
+	l.host, l.err = lookupGHHost()
+	l.at = time.Now()
+	return l.host, l.err
+}
+
+func lookupGHHost() (string, error) {
+	githubAPISem <- struct{}{}
+	// The API root names no repo and links to the host that answers.
+	out, stderr, err := runCLI("gh", "api", "/")
+	<-githubAPISem
+	if err != nil {
+		return "", githubCLIFailure("/", stderr, err)
+	}
+	var root struct {
+		CurrentUserURL string `json:"current_user_url"`
+	}
+	if err := json.Unmarshal(out, &root); err != nil {
+		return "", fmt.Errorf("parse gh api /: %w", err)
+	}
+	u, err := url.Parse(root.CurrentUserURL)
+	if err != nil || u.Host == "" {
+		return "", errors.New("gh api / does not name its host")
+	}
+	// An enterprise server has its API under /api/v3, the others under api.HOST.
+	if strings.HasPrefix(u.Path, "/api/v3/") {
+		return u.Host, nil
+	}
+	return strings.TrimPrefix(u.Host, "api."), nil
+}
+
+// CheckGitHubCLI reports why the gh CLI cannot be used on its default host. The
+// error is ErrNotAuthenticated if it has no valid login there.
+func CheckGitHubCLI() error {
+	host, err := ghHost.get()
+	if err != nil {
+		return err
+	}
+	// Finding the host proves no login: a host may answer its API root to anyone.
+	_, _, err = runCLI("gh", "auth", "status", "--hostname", host)
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return fmt.Errorf("%w: gh has no valid login for %s", ErrNotAuthenticated, host)
+	}
+	return err
+}
+
+// host returns the GitHub host that requests go to.
+func (g *GitHubProvider) host() (string, error) {
+	if g.authMode != "gh" {
+		return "github.com", nil
+	}
+	return ghHost.get()
+}
+
+// webURL returns the address of path on the host that requests go to, or "" if
+// that host is not known.
+func (g *GitHubProvider) webURL(path string) string {
+	host, err := g.host()
+	if err != nil {
+		return ""
+	}
+	return "https://" + host + path
 }
 
 func (g *GitHubProvider) loadToken() (string, error) {
@@ -123,17 +214,26 @@ func (g *GitHubProvider) apiDo(req *http.Request) ([]byte, error) {
 }
 
 func (g *GitHubProvider) ghAPIGet(path string) ([]byte, error) {
+	host, err := g.host()
+	if err != nil {
+		return nil, err
+	}
 	githubAPISem <- struct{}{}
 	defer func() { <-githubAPISem }()
-	out, stderr, err := runCLI("gh", "api", path)
-	if err == nil {
-		return out, nil
+	out, stderr, err := runCLI("gh", "api", path, "--hostname", host)
+	if err != nil {
+		return nil, githubCLIFailure(path, stderr, err)
 	}
+	return out, nil
+}
+
+// githubCLIFailure describes a failed gh api call: by gh's own message if it ran.
+func githubCLIFailure(path string, stderr []byte, err error) error {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return nil, githubCLIError(path, stderr)
+		return githubCLIError(path, stderr)
 	}
-	return nil, err
+	return err
 }
 
 // githubRateLimited reports whether a response was rejected by GitHub's
@@ -171,7 +271,8 @@ func githubCLIError(path string, stderr []byte) error {
 	if strings.Contains(lower, "http 404") {
 		return fmt.Errorf("%w: gh api %s: %s", errGitHubNotFound, path, msg)
 	}
-	if strings.Contains(lower, "not logged") ||
+	if strings.Contains(lower, "http 401") ||
+		strings.Contains(lower, "not logged") ||
 		strings.Contains(lower, "auth login") ||
 		strings.Contains(lower, "authentication") ||
 		strings.Contains(lower, "requires auth") ||
@@ -355,7 +456,11 @@ func (g *GitHubProvider) reviewDecisions(repoFullName string) (map[int]string, e
 func (g *GitHubProvider) graphQL(query string, vars map[string]string) ([]byte, error) {
 	var body []byte
 	if g.authMode == "gh" {
-		args := []string{"api", "graphql", "-f", "query=" + query}
+		host, err := g.host()
+		if err != nil {
+			return nil, err
+		}
+		args := []string{"api", "graphql", "--hostname", host, "-f", "query=" + query}
 		keys := make([]string, 0, len(vars))
 		for key := range vars {
 			keys = append(keys, key)
@@ -368,11 +473,7 @@ func (g *GitHubProvider) graphQL(query string, vars map[string]string) ([]byte, 
 		out, stderr, err := runCLI("gh", args...)
 		<-githubAPISem
 		if err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
-				return nil, githubCLIError("graphql", stderr)
-			}
-			return nil, err
+			return nil, githubCLIFailure("graphql", stderr, err)
 		}
 		body = out
 	} else {
@@ -510,6 +611,8 @@ func (g *GitHubProvider) checkSummary(repoFullName, sha string) string {
 			incomplete = true
 		} else if resp.TotalCount > 0 {
 			hasSignal = true
+			// One of the runs that are not on this page can have failed.
+			incomplete = incomplete || resp.TotalCount > len(resp.WorkflowRuns)
 			for _, run := range resp.WorkflowRuns {
 				if strings.ToLower(run.Status) != "completed" {
 					hasPending = true
@@ -872,7 +975,11 @@ func (g *GitHubProvider) listReposEndpoint(path string) ([]string, error) {
 func (g *GitHubProvider) CloneRepo(owner, name, targetDir string) error {
 	cmd := exec.Command("git", "clone", "--quiet", g.cloneURL(owner, name), targetDir)
 	if g.authMode == "gh" {
-		cmd = exec.Command("gh", "repo", "clone", owner+"/"+name, targetDir, "--", "--quiet")
+		host, err := g.host()
+		if err != nil {
+			return err
+		}
+		cmd = exec.Command("gh", "repo", "clone", host+"/"+owner+"/"+name, targetDir, "--", "--quiet")
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -899,13 +1006,13 @@ func (g *GitHubProvider) cloneURL(owner, name string) string {
 }
 
 func (g *GitHubProvider) RepoURL(owner, repo string) string {
-	return fmt.Sprintf("https://github.com/%s/%s", owner, repo)
+	return g.webURL(fmt.Sprintf("/%s/%s", owner, repo))
 }
 
 func (g *GitHubProvider) CommitURL(owner, repo, hash string) string {
-	return fmt.Sprintf("https://github.com/%s/%s/commit/%s", owner, repo, hash)
+	return g.webURL(fmt.Sprintf("/%s/%s/commit/%s", owner, repo, hash))
 }
 
 func (g *GitHubProvider) BranchURL(owner, repo, branch string) string {
-	return fmt.Sprintf("https://github.com/%s/%s/tree/%s", owner, repo, branch)
+	return g.webURL(fmt.Sprintf("/%s/%s/tree/%s", owner, repo, branch))
 }

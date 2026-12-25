@@ -1,7 +1,8 @@
 package app
 
 import (
-	"slices"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,7 +11,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/alcxyz/grove/internal/config"
-	"github.com/alcxyz/grove/internal/forge"
 	"github.com/alcxyz/grove/internal/model"
 	"github.com/alcxyz/grove/internal/ui"
 )
@@ -1185,16 +1185,6 @@ func TestFailedPullAndPushKeepTheirMessage(t *testing.T) {
 	}
 }
 
-type urlRecorder struct {
-	forge.Provider
-	urls *[]string
-}
-
-func (r urlRecorder) BranchURL(owner, repo, branch string) string {
-	*r.urls = append(*r.urls, owner+"/"+repo+" "+branch)
-	return ""
-}
-
 // One checkout can be in two profiles, for example for a repo and its mirror. What
 // one forge returned must never be sent to the other.
 func TestDetailOfSharedCheckoutStaysWithTheProfileOfTheRow(t *testing.T) {
@@ -1207,12 +1197,17 @@ func TestDetailOfSharedCheckoutStaysWithTheProfileOfTheRow(t *testing.T) {
 		{Name: "public", Owner: "pub"},
 		{Name: "private", Owner: "priv", Forge: "forgejo", InstanceURL: "https://git.example.test"},
 	}
-	m.providers = map[string]forge.Provider{}
-	urls := map[string]*[]string{}
+	// Stands in for the program that opens links.
+	bin := t.TempDir()
+	opened := filepath.Join(bin, "opened")
+	for _, name := range []string{"xdg-open", "open"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nprintf '%s' \"$1\" > '"+opened+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, p := range m.cfg.Profiles {
-		urls[p.Name] = &[]string{}
-		m.providers[p.CodeRemote("app", path).Key()] = urlRecorder{urls: urls[p.Name]}
-		m.branches = append(m.branches, model.BranchInfo{Repo: p.Owner + "/app", RepoPath: path, Profile: p.Name, Name: p.Name + "-branch"})
+		m.branches = append(m.branches, model.BranchInfo{Repo: p.Owner + "/app", RepoPath: path, Profile: p.Name, Name: p.Name + "-branch", URL: "https://" + p.Name + ".example.test/branch"})
 		m.runs = append(m.runs, model.WorkflowRun{Repo: p.Owner + "/app", RepoPath: path, Profile: p.Name})
 	}
 	// A checkout is loaded once, for the first profile that has it.
@@ -1238,11 +1233,20 @@ func TestDetailOfSharedCheckoutStaysWithTheProfileOfTheRow(t *testing.T) {
 		if got := detail.detailCIRuns(); len(got) != 1 || got[0].Profile != row.Profile {
 			t.Errorf("%s: CI runs = %+v, want only its own", row.Profile, got)
 		}
-		pressInDetail(detail, detailRemoteBranch, detail.detailRepo, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
-	}
-	for name, want := range map[string]string{"public": "pub/app public-branch", "private": "priv/app private-branch"} {
-		if got := *urls[name]; !slices.Equal(got, []string{want}) {
-			t.Errorf("%s forge got %q, want %q", name, got, want)
+		key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")}
+		_, inDetail := pressInDetail(detail, detailRemoteBranch, detail.detailRepo, key)
+		detail.showDetail = false
+		_, inList := detail.Update(key)
+		for place, cmd := range map[string]tea.Cmd{"details": inDetail, "list": inList} {
+			if cmd == nil {
+				t.Fatalf("%s: o in the %s opened nothing", row.Profile, place)
+			}
+			if msg := cmd(); msg != nil {
+				t.Fatalf("%s: o in the %s: %v", row.Profile, place, msg)
+			}
+			if got, err := os.ReadFile(opened); err != nil || string(got) != row.URL {
+				t.Errorf("%s: o in the %s opened %q, %v; want the link the branch was loaded with, %q", row.Profile, place, got, err, row.URL)
+			}
 		}
 	}
 }

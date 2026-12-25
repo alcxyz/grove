@@ -68,7 +68,7 @@ func (m Model) Init() tea.Cmd {
 	ttl := time.Duration(m.cfg.RefreshSecs) * time.Second
 	// One blink loop runs for the whole session: it animates the status-bar
 	// owl as well as the splash.
-	cmds := []tea.Cmd{loadRepos(m.cfg.Profiles, m.reposSeq), checkLatestVersion(m.version), splashBlinkCmd(0)}
+	cmds := []tea.Cmd{loadRepos(m.cfg.Profiles, m.reposSeq), checkLatestVersion(m.version), checkGitHubLogin(m.cfg), splashBlinkCmd(0)}
 
 	// Background-refresh any cached data that is stale
 	for _, t := range []tab{tabPRs, tabBranches, tabActivity, tabCI, tabIssues, tabMilestones} {
@@ -296,6 +296,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case versionCheckMsg:
 		m.latestVersion = msg.latest
 
+	case startupWarningMsg:
+		// First, because the dashboard lists only a few.
+		m.depWarnings = append([]string{msg.warning}, m.depWarnings...)
+		m.adjustScroll()
+
 	case fetchDoneMsg:
 		m.statusMsg = msg.msg
 		m.loading = false
@@ -420,8 +425,14 @@ func (m *Model) setLoadStatus(s string) {
 // openURLCmd opens url in the browser in the background and reports a
 // failure, including a launcher that exits unsuccessfully, in the status line.
 func openURLCmd(url string) tea.Cmd {
+	return openForgeURLCmd(func() string { return url })
+}
+
+// openForgeURLCmd opens a link that a provider makes, which can take a request to
+// find its host.
+func openForgeURLCmd(url func() string) tea.Cmd {
 	return func() tea.Msg {
-		if err := ui.OpenURL(url); err != nil {
+		if err := ui.OpenURL(url()); err != nil {
 			return browserResultMsg(fmt.Sprintf("open in browser failed: %v", err))
 		}
 		return nil
@@ -645,7 +656,7 @@ func (m Model) handleDiffKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if profile, ok := profileByName(m.cfg.Profiles, r.Profile); ok {
 				remote := profile.CodeRemote(r.Name, r.Path)
 				if prov := providerForRemote(m.providers, remote); prov != nil {
-					return m, openURLCmd(prov.CommitURL(remote.Owner, remote.RepoName(r.Name), c.Hash))
+					return m, openForgeURLCmd(func() string { return prov.CommitURL(remote.Owner, remote.RepoName(r.Name), c.Hash) })
 				}
 			}
 		} else {
@@ -749,16 +760,10 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch item.Section {
 			case detailRemoteBranch:
 				branches := m.detailRemoteBranches()
-				if item.Index < len(branches) && repo.Owner != "" {
-					if profile, ok := profileByName(m.cfg.Profiles, repo.Profile); ok {
-						remote := profile.CodeRemote(repo.Name, repo.Path)
-						if prov := providerForRemote(m.providers, remote); prov != nil {
-							return m, openURLCmd(prov.BranchURL(remote.Owner, remote.RepoName(repo.Name), branches[item.Index].Name))
-						}
-					}
-				} else {
-					m.statusMsg = "no forge URL for this branch"
+				if item.Index < len(branches) && branches[item.Index].URL != "" {
+					return m, openURLCmd(branches[item.Index].URL)
 				}
+				m.statusMsg = "no forge URL for this branch"
 			case detailPR:
 				if item.Index < len(m.detailPRs) {
 					return m, openURLCmd(m.detailPRs[item.Index].URL)
@@ -778,7 +783,7 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					if profile, ok := profileByName(m.cfg.Profiles, repo.Profile); ok {
 						remote := profile.CodeRemote(repo.Name, repo.Path)
 						if prov := providerForRemote(m.providers, remote); prov != nil {
-							return m, openURLCmd(prov.CommitURL(remote.Owner, remote.RepoName(repo.Name), c.Hash))
+							return m, openForgeURLCmd(func() string { return prov.CommitURL(remote.Owner, remote.RepoName(repo.Name), c.Hash) })
 						}
 					}
 				} else {
@@ -1246,7 +1251,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					if profile, ok := profileByName(m.cfg.Profiles, r.Profile); ok {
 						remote := profile.CodeRemote(r.Name, r.Path)
 						if prov := providerForRemote(m.providers, remote); prov != nil {
-							return m, openURLCmd(prov.RepoURL(remote.Owner, remote.RepoName(r.Name)))
+							return m, openForgeURLCmd(func() string { return prov.RepoURL(remote.Owner, remote.RepoName(r.Name)) })
 						}
 					}
 				} else {
@@ -1263,14 +1268,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabBranches:
 			if br, ok := m.branchAtCursor(); ok {
-				if profile, ok := profileByName(m.cfg.Profiles, br.Profile); ok {
-					name := localRepoName(br.Repo, br.RepoPath)
-					repoPath := br.RepoPath
-					remote := profile.CodeRemote(name, repoPath)
-					if prov := providerForRemote(m.providers, remote); prov != nil {
-						return m, openURLCmd(prov.BranchURL(remote.Owner, remote.RepoName(name), br.Name))
-					}
+				if br.URL != "" {
+					return m, openURLCmd(br.URL)
 				}
+				m.statusMsg = "no forge URL for this branch"
 			} else {
 				m.statusMsg = "nothing selected"
 			}
@@ -1282,7 +1283,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					if profile, ok := profileByName(m.cfg.Profiles, r.Profile); ok {
 						remote := profile.CodeRemote(r.Name, r.Path)
 						if prov := providerForRemote(m.providers, remote); prov != nil {
-							return m, openURLCmd(prov.CommitURL(remote.Owner, remote.RepoName(r.Name), c.Hash))
+							return m, openForgeURLCmd(func() string { return prov.CommitURL(remote.Owner, remote.RepoName(r.Name), c.Hash) })
 						}
 					}
 				} else {

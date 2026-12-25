@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -296,6 +297,7 @@ esac
 	t.Setenv("GITHUB_TOKEN", "")
 
 	provider := NewGitHubProvider(ProviderConfig{AuthMode: "gh"})
+	useGHHost(t, "github.com")
 	issues, err := provider.ListIssues("alcxyz/grove")
 	if err != nil {
 		t.Fatal(err)
@@ -317,6 +319,7 @@ exit 1
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	useGHHost(t, "")
 	provider := NewGitHubProvider(ProviderConfig{AuthMode: "gh"})
 	_, err := provider.ListIssues("alcxyz/grove")
 	if err == nil {
@@ -341,6 +344,7 @@ exit 0
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	provider := NewGitHubProvider(ProviderConfig{AuthMode: "gh"})
+	useGHHost(t, "github.com")
 	if err := provider.CloneRepo("alcxyz", "grove", filepath.Join(dir, "grove")); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +353,7 @@ exit 0
 		t.Fatal(err)
 	}
 	got := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(got, "repo clone alcxyz/grove ") || !strings.HasSuffix(got, " -- --quiet") {
+	if !strings.HasPrefix(got, "repo clone github.com/alcxyz/grove ") || !strings.HasSuffix(got, " -- --quiet") {
 		t.Fatalf("unexpected gh args: %q", got)
 	}
 }
@@ -389,6 +393,12 @@ func TestGitHubCheckSummaryWithUnreadableSource(t *testing.T) {
 			"workflow_runs": []map[string]any{{"status": status, "conclusion": conclusion}},
 		}
 	}
+	// More runs exist than the answer lists.
+	partial := func(status, conclusion string) map[string]any {
+		body := runs(status, conclusion)
+		body["total_count"] = 101
+		return body
+	}
 	status := func(state string) map[string]any { return map[string]any{"state": state, "total_count": 1} }
 	for _, tc := range []struct {
 		name         string
@@ -402,6 +412,8 @@ func TestGitHubCheckSummaryWithUnreadableSource(t *testing.T) {
 		{"both missing", nil, nil, "unknown"},
 		{"failure with statuses missing", nil, runs("completed", "failure"), "fail"},
 		{"failure with runs missing", status("failure"), nil, "fail"},
+		{"some runs not listed", status("success"), partial("completed", "success"), "unknown"},
+		{"failure with some runs not listed", status("success"), partial("completed", "failure"), "fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -635,6 +647,7 @@ printf '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	provider := NewGitHubProvider(ProviderConfig{AuthMode: "gh"})
+	useGHHost(t, "github.com")
 	decisions, err := provider.reviewDecisions("alcxyz/grove")
 	if err != nil {
 		t.Fatal(err)
@@ -697,5 +710,155 @@ func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Requests, clones and links must go to one host. The gh CLI can use an enterprise
+// server, and a link to github.com would send it the names of private repos.
+func TestGitHubGHAuthModeUsesOneHost(t *testing.T) {
+	for _, tt := range []struct{ api, host string }{
+		{"https://api.github.com/user", "github.com"},
+		{"https://ghe.example.test/api/v3/user", "ghe.example.test"},
+		{"https://api.octo.ghe.com/user", "octo.ghe.com"},
+	} {
+		t.Run(tt.host, func(t *testing.T) {
+			dir := t.TempDir()
+			record := filepath.Join(dir, "args")
+			script := `#!/bin/sh
+printf '%s\n' "$*" >> "` + record + `"
+case "$*" in
+  "api /") printf '{"current_user_url":"` + tt.api + `"}' ;;
+  *) printf '[]' ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			useGHHost(t, "")
+			provider := NewGitHubProvider(ProviderConfig{AuthMode: "gh"})
+			web := "https://" + tt.host + "/org/app"
+			for got, want := range map[string]string{
+				provider.RepoURL("org", "app"):             web,
+				provider.CommitURL("org", "app", "abc"):    web + "/commit/abc",
+				provider.BranchURL("org", "app", "secret"): web + "/tree/secret",
+			} {
+				if got != want {
+					t.Errorf("link = %q, want %q", got, want)
+				}
+			}
+			if _, err := provider.ListMilestones("org/app"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := provider.graphQL("{}", nil); err == nil {
+				t.Error("graphQL accepted an answer that is no object")
+			}
+			// Grove clone uses a new provider for every repo.
+			if err := NewGitHubProvider(ProviderConfig{AuthMode: "gh"}).CloneRepo("org", "app", filepath.Join(dir, "app")); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if len(calls) != 4 || calls[0] != "api /" {
+				t.Fatalf("gh calls = %q, want one for the host and three others", calls)
+			}
+			for _, call := range calls[1:] {
+				if !strings.Contains(call, "--hostname "+tt.host) && !strings.HasPrefix(call, "repo clone "+tt.host+"/org/app ") {
+					t.Errorf("gh %s does not name the host %s", call, tt.host)
+				}
+			}
+		})
+	}
+}
+
+// A refresh makes many requests at once. They must not each wait for the same
+// failure, and none may go to a host that is not known.
+func TestGitHubGHAuthModeSharesFailedHostLookup(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + record + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	useGHHost(t, "")
+	calls := func() string {
+		data, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			provider := NewGitHubProvider(ProviderConfig{AuthMode: "gh"})
+			if _, err := provider.ListIssues("org/app"); err == nil {
+				t.Error("ListIssues succeeded, want the error of the lookup")
+			}
+			if got := provider.BranchURL("org", "app", "secret"); got != "" {
+				t.Errorf("link = %q, want none", got)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := calls(); got != "api /\n" {
+		t.Errorf("gh calls = %q, want one lookup", got)
+	}
+
+	ghHost.at = time.Now().Add(-ghHostRetry)
+	if err := CheckGitHubCLI(); err == nil {
+		t.Error("CheckGitHubCLI succeeded, want an error")
+	}
+	if got := calls(); got != "api /\napi /\n" {
+		t.Errorf("gh calls = %q, want another lookup after a while", got)
+	}
+}
+
+// useGHHost sets the host of the gh CLI for the test. With "" it is looked up.
+func useGHHost(t *testing.T, host string) {
+	t.Helper()
+	saved := ghHost
+	ghHost = &ghHostLookup{host: host}
+	t.Cleanup(func() { ghHost = saved })
+}
+
+func TestGitHubCLIErrorReportsRejectedLogin(t *testing.T) {
+	err := githubCLIError("/", []byte("gh: Bad credentials (HTTP 401)\n"))
+	if !errors.Is(err, ErrNotAuthenticated) {
+		t.Errorf("error = %v, want ErrNotAuthenticated", err)
+	}
+}
+
+func TestCheckGitHubCLINeedsLoginOnItsHost(t *testing.T) {
+	for exit, want := range map[string]error{"0": nil, "1": ErrNotAuthenticated} {
+		dir := t.TempDir()
+		record := filepath.Join(dir, "args")
+		// The host answers its API root without a login.
+		script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + record + "'\n" +
+			"[ \"$1\" = api ] || exit " + exit + "\n" +
+			"echo '{\"current_user_url\":\"https://ghe.example/api/v3/user\"}'\n"
+		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		useGHHost(t, "")
+		if err := CheckGitHubCLI(); !errors.Is(err, want) {
+			t.Errorf("exit %s: error = %v, want %v", exit, err, want)
+		}
+		calls, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(calls), "api /\nauth status --hostname ghe.example\n"; got != want {
+			t.Errorf("exit %s: gh calls = %q, want %q", exit, got, want)
+		}
 	}
 }

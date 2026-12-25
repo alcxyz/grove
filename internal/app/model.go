@@ -323,6 +323,7 @@ type detailItem struct {
 }
 
 type versionCheckMsg struct{ latest string }
+type startupWarningMsg struct{ warning string } // found after the start
 type gTimeoutMsg struct{}
 type ssTickMsg struct{}                // screensaver animation frame
 type idleCheckMsg struct{}             // periodic idle-time check

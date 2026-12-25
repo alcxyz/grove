@@ -1,41 +1,43 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/alcxyz/grove/internal/config"
+	"github.com/alcxyz/grove/internal/forge"
+	"github.com/alcxyz/grove/internal/model"
 )
 
-func withDependencyChecks(t *testing.T, lookPath func(string) (string, error), readFile func(string) ([]byte, error), getenv func(string) string, ghAuth func() error) {
-	withDependencyChecksAndAzure(t, lookPath, readFile, getenv, ghAuth, func() error { return nil })
+func withDependencyChecks(t *testing.T, lookPath func(string) (string, error), readFile func(string) ([]byte, error), getenv func(string) string) {
+	withDependencyChecksAndAzure(t, lookPath, readFile, getenv, func() error { return nil })
 }
 
-func withDependencyChecksAndAzure(t *testing.T, lookPath func(string) (string, error), readFile func(string) ([]byte, error), getenv func(string) string, ghAuth func() error, azDevOps func() error) {
-	withDependencyChecksAll(t, lookPath, readFile, getenv, ghAuth, func() ([]dependencyTeaLogin, error) { return nil, nil }, azDevOps)
+func withDependencyChecksAndAzure(t *testing.T, lookPath func(string) (string, error), readFile func(string) ([]byte, error), getenv func(string) string, azDevOps func() error) {
+	withDependencyChecksAll(t, lookPath, readFile, getenv, func() ([]dependencyTeaLogin, error) { return nil, nil }, azDevOps)
 }
 
-func withDependencyChecksAll(t *testing.T, lookPath func(string) (string, error), readFile func(string) ([]byte, error), getenv func(string) string, ghAuth func() error, teaLogins func() ([]dependencyTeaLogin, error), azDevOps func() error) {
+func withDependencyChecksAll(t *testing.T, lookPath func(string) (string, error), readFile func(string) ([]byte, error), getenv func(string) string, teaLogins func() ([]dependencyTeaLogin, error), azDevOps func() error) {
 	t.Helper()
 	oldLookPath := dependencyLookPath
 	oldReadFile := dependencyReadFile
 	oldGetenv := dependencyGetenv
-	oldGHAuth := dependencyGHAuth
 	oldTeaLogins := dependencyTeaLogins
 	oldAzureDevOps := dependencyAzureDevOps
 	dependencyLookPath = lookPath
 	dependencyReadFile = readFile
 	dependencyGetenv = getenv
-	dependencyGHAuth = ghAuth
 	dependencyTeaLogins = teaLogins
 	dependencyAzureDevOps = azDevOps
 	t.Cleanup(func() {
 		dependencyLookPath = oldLookPath
 		dependencyReadFile = oldReadFile
 		dependencyGetenv = oldGetenv
-		dependencyGHAuth = oldGHAuth
 		dependencyTeaLogins = oldTeaLogins
 		dependencyAzureDevOps = oldAzureDevOps
 	})
@@ -51,7 +53,6 @@ func TestDependencyWarningsForgejoDoesNotRequireCLI(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return []byte("token\n"), nil },
 		func(string) string { return "" },
-		func() error { return nil },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -82,7 +83,6 @@ func TestDependencyWarningsForgejoTeaAuthModeUsesCLI(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 		func() ([]dependencyTeaLogin, error) {
 			return []dependencyTeaLogin{{Name: "git.example", URL: "https://git.example.test"}}, nil
 		},
@@ -117,7 +117,6 @@ func TestDependencyWarningsForgejoTeaAuthModeReportsMissingLogin(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 		func() ([]dependencyTeaLogin, error) { return nil, nil },
 		func() error { return nil },
 	)
@@ -149,7 +148,6 @@ func TestDependencyWarningsForgejoReportsUnsupportedAuthMode(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -176,7 +174,6 @@ func TestDependencyWarningsGitHubTokenFileDoesNotRequireEnvToken(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return []byte("token\n"), nil },
 		func(string) string { return "" },
-		func() error { return nil },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -202,7 +199,6 @@ func TestDependencyWarningsReportsProviderProblems(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -236,7 +232,6 @@ func TestDependencyWarningsCoverPathDependentRemotes(t *testing.T) {
 		func(string) (string, error) { return "/usr/bin/tool", nil },
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -270,7 +265,6 @@ func TestDependencyWarningsGitHubGHAuthModeUsesCLI(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -286,6 +280,84 @@ func TestDependencyWarningsGitHubGHAuthModeUsesCLI(t *testing.T) {
 	}
 }
 
+// A failed login of gh is found in the background, and stays visible if another
+// profile has data.
+func TestGitHubLoginIsCheckedAfterTheStart(t *testing.T) {
+	gh := config.Profile{Name: "work", Owner: "example-org", Forge: "github", AuthMode: "gh"}
+	noOwner := gh
+	noOwner.Owner = ""
+	token := gh
+	token.AuthMode = "token"
+	missing := errors.New("exec: gh not found")
+	for name, tt := range map[string]struct {
+		profile config.Profile
+		lookErr error
+		authErr error
+		want    string
+	}{
+		"rejected login":   {profile: gh, authErr: forge.ErrNotAuthenticated, want: "gh is not authenticated for its default host; run gh auth login"},
+		"host unreachable": {profile: gh, authErr: errors.New("no such host"), want: "gh cannot use its default host: no such host"},
+		"valid login":      {profile: gh},
+		"gh missing":       {profile: gh, lookErr: missing, authErr: missing},
+		"no owner":         {profile: noOwner, authErr: missing},
+		"token":            {profile: token, authErr: missing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withDependencyChecks(t,
+				func(string) (string, error) { return "/usr/bin/tool", tt.lookErr },
+				func(string) ([]byte, error) { return nil, os.ErrNotExist },
+				func(string) string { return "" },
+			)
+			calls := 0
+			oldGHAuth := dependencyGHAuth
+			dependencyGHAuth = func() error { calls++; return tt.authErr }
+			t.Cleanup(func() { dependencyGHAuth = oldGHAuth })
+
+			cfg := config.Config{Profiles: []config.Profile{tt.profile, {Name: "home"}}}
+			DependencyWarnings(cfg)
+			if calls != 0 {
+				t.Fatal("the start waited for the login check")
+			}
+
+			var msg tea.Msg
+			if cmd := checkGitHubLogin(cfg); cmd != nil {
+				msg = cmd()
+			}
+			if tt.want == "" {
+				if msg != nil {
+					t.Fatalf("message = %v, want none", msg)
+				}
+				return
+			}
+			var m tea.Model = New(Options{Cfg: cfg, DepWarnings: []string{"a", "b", "c"}})
+			for _, msg := range []tea.Msg{
+				tea.WindowSizeMsg{Width: 160, Height: 40},
+				msg,
+				prsLoadedMsg{prs: []model.PR{{Profile: "home", Repo: "me/app", Title: "open"}}, errors: []string{"failed"}},
+				branchesLoadedMsg{},
+			} {
+				m, _ = m.Update(msg)
+			}
+			view := m.(Model).View()
+			for _, want := range []string{tt.want, "4 startup warnings"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("view does not show %q:\n%s", want, view)
+				}
+			}
+		})
+	}
+}
+
+func TestInitChecksGitHubLogin(t *testing.T) {
+	commands := func(authMode string) int {
+		m := New(Options{Cfg: config.Config{Profiles: []config.Profile{{Name: "p", Owner: "o", Forge: "github", AuthMode: authMode}}}})
+		return len(m.Init()().(tea.BatchMsg))
+	}
+	if gh, token := commands("gh"), commands("token"); gh != token+1 {
+		t.Errorf("Init runs %d commands with gh and %d with a token, want one more", gh, token)
+	}
+}
+
 func TestDependencyWarningsGitHubGHAuthModeReportsMissingAuth(t *testing.T) {
 	withDependencyChecks(t,
 		func(name string) (string, error) {
@@ -296,7 +368,6 @@ func TestDependencyWarningsGitHubGHAuthModeReportsMissingAuth(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return exec.ErrNotFound },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -325,7 +396,6 @@ func TestDependencyWarningsAzureDevOpsRequiresAZAndProject(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 		func() error { return nil },
 	)
 
@@ -364,7 +434,6 @@ func TestDependencyWarningsAzureDevOpsWithAZDoesNotRequireTokenFile(t *testing.T
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
 		func() error { return nil },
-		func() error { return nil },
 	)
 
 	cfg := config.Config{Profiles: []config.Profile{{
@@ -394,7 +463,6 @@ func TestDependencyWarningsAzureDevOpsReportsMissingExtension(t *testing.T) {
 		},
 		func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		func(string) string { return "" },
-		func() error { return nil },
 		func() error { return exec.ErrNotFound },
 	)
 

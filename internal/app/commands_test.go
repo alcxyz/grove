@@ -2,7 +2,9 @@ package app
 
 import (
 	"errors"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -146,5 +148,47 @@ func TestLoadDetailReportsFailedParts(t *testing.T) {
 	msg = loadDetail(repo, profile, nil, 1)().(detailLoadedMsg)
 	if !errors.Is(msg.errs.PRs, errNoProvider) || !errors.Is(msg.errs.Issues, errNoProvider) {
 		t.Errorf("a missing provider should be reported: %+v", msg.errs)
+	}
+}
+
+type branchProvider struct {
+	forge.Provider
+	host string
+}
+
+func (p branchProvider) ListBranches(string) ([]model.BranchInfo, error) {
+	return []model.BranchInfo{{Name: "b"}}, nil
+}
+
+func (p branchProvider) BranchURL(owner, repo, branch string) string {
+	return p.host + "/" + owner + "/" + repo + "/" + branch
+}
+
+// The link is made by the provider that returned the branch, so it cannot lead to
+// another forge later, for example from the cache after a config change.
+func TestLoadBranchesKeepsTheLinkOfItsForge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app")
+	if out, err := exec.Command("git", "init", "-q", path).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	profiles := []config.Profile{
+		{Name: "public", Owner: "pub", RepoPaths: []string{path}},
+		{
+			Name: "private", Owner: "priv", Forge: "forgejo", InstanceURL: "https://git.example.test", RepoPaths: []string{path},
+			Repos: []config.RepoOverride{{Name: "app", Code: config.Remote{Repo: "renamed"}}},
+		},
+	}
+	providers := map[string]forge.Provider{}
+	for _, p := range profiles {
+		providers[p.CodeRemote("app", path).Key()] = branchProvider{host: p.Name}
+	}
+	msg := loadBranches(profiles, providers)().(branchesLoadedMsg)
+	got := map[string]string{}
+	for _, br := range msg.branches {
+		got[br.Profile] = br.URL
+	}
+	want := map[string]string{"public": "public/pub/app/b", "private": "private/priv/renamed/b"}
+	if len(msg.errors) != 0 || !maps.Equal(got, want) {
+		t.Errorf("links = %v, errors %v; want %v", got, msg.errors, want)
 	}
 }

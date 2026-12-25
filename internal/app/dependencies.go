@@ -2,22 +2,23 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/alcxyz/grove/internal/config"
+	"github.com/alcxyz/grove/internal/forge"
 )
 
 var (
-	dependencyLookPath = exec.LookPath
-	dependencyReadFile = os.ReadFile
-	dependencyGetenv   = os.Getenv
-	dependencyGHAuth   = func() error {
-		cmd := exec.Command("gh", "auth", "status", "-h", "github.com")
-		return cmd.Run()
-	}
+	dependencyLookPath  = exec.LookPath
+	dependencyReadFile  = os.ReadFile
+	dependencyGetenv    = os.Getenv
+	dependencyGHAuth    = forge.CheckGitHubCLI
 	dependencyTeaLogins = func() ([]dependencyTeaLogin, error) {
 		cmd := exec.Command("tea", "logins", "list", "--output", "json")
 		out, err := cmd.Output()
@@ -39,6 +40,36 @@ var (
 type dependencyTeaLogin struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
+}
+
+// checkGitHubLogin returns a command that checks the login of the gh CLI, or nil if
+// no remote uses it. The check contacts the host of gh, so it runs in the background
+// and its warning joins the others when it is done.
+func checkGitHubLogin(cfg config.Config) tea.Cmd {
+	used := false
+	for _, remote := range append(cfg.AllRemotes(), cfg.PathDependentRemotes()...) {
+		if remote.Owner != "" && remote.EffectiveForge() == "github" && strings.EqualFold(remote.EffectiveAuthMode(), "gh") {
+			used = true
+			break
+		}
+	}
+	if !used {
+		return nil
+	}
+	return func() tea.Msg {
+		if _, err := dependencyLookPath("gh"); err != nil {
+			return nil // DependencyWarnings has reported it
+		}
+		err := dependencyGHAuth()
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, forge.ErrNotAuthenticated):
+			return startupWarningMsg{"gh is not authenticated for its default host; run gh auth login"}
+		default:
+			return startupWarningMsg{fmt.Sprintf("gh cannot use its default host: %v", err)}
+		}
+	}
 }
 
 // DependencyWarnings returns startup warnings for required provider tooling and
@@ -108,10 +139,9 @@ func DependencyWarnings(cfg config.Config) []string {
 	}
 
 	if needsGitHubCLIAuth {
+		// checkGitHubLogin checks the login once the TUI runs.
 		if _, err := dependencyLookPath("gh"); err != nil {
 			add("gh not found on PATH; GitHub remotes with auth_mode: gh will fail")
-		} else if err := dependencyGHAuth(); err != nil {
-			add("gh is not authenticated for github.com; run gh auth login")
 		}
 	}
 	if needsForgejoTeaAuth {

@@ -57,6 +57,7 @@ type BranchInfo struct {
 	Ahead      int
 	Behind     int
 	Profile    string
+	URL        string // its page on the forge it was loaded from
 }
 
 type Commit struct {

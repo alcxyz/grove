@@ -90,7 +90,7 @@ Requires Go 1.26.1+. Forgejo-backed profiles support `auth_mode: token` (default
 
 For GitHub private repos or higher rate limits, use a fine-grained PAT scoped to the specific GitHub-facing repositories. Grove only needs read-only repository permissions for the configured concerns: Metadata, Pull requests, Issues and milestones, Actions, Commit statuses, and Contents when GitHub is the code remote for branch/commit metadata.
 
-Use `auth_mode: gh` for GitHub organizations that do not allow PATs. In that mode Grove shells out to `gh api` for PRs, issues, milestones, branches, CI, and repo enumeration, and `gh repo clone` for GitHub clones.
+Use `auth_mode: gh` for GitHub organizations that do not allow PATs. In that mode Grove shells out to `gh api` for PRs, issues, milestones, branches, CI, and repo enumeration, and `gh repo clone` for GitHub clones. All of them, and the links Grove opens, use the default host of `gh`, which `GH_HOST` can set.
 
 Use `auth_mode: tea` for Forgejo/Gitea instances when you want Grove to reuse `tea` CLI authentication. In that mode Grove shells out to `tea api` for PRs, issues, milestones, branches, CI, and repo enumeration, and `tea clone` for Forgejo clones. Configure the login first with `tea logins add`; Grove passes `--login` with the tea login whose URL matches `instance_url` (ignoring case and a trailing slash, and preferring the default login when several match), so it need not be tea's default. Grove calls `tea api -i` to read HTTP status codes and pagination totals, so it needs a `tea` release whose `api` command supports `-i` (checked with tea 0.15).
 

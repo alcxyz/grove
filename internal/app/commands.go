@@ -272,6 +272,7 @@ func loadBranches(profiles []config.Profile, providers map[string]forge.Provider
 						branches[i].Profile = profile.Name
 						branches[i].Repo = localRepoFull
 						branches[i].RepoPath = path
+						branches[i].URL = prov.BranchURL(remote.Owner, remote.RepoName(name), branches[i].Name)
 					}
 					mu.Lock()
 					allBranches = append(allBranches, branches...)

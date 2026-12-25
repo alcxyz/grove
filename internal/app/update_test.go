@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/alcxyz/grove/internal/config"
+	"github.com/alcxyz/grove/internal/forge"
 	"github.com/alcxyz/grove/internal/model"
 	"github.com/alcxyz/grove/internal/ui"
 )
@@ -1179,6 +1181,68 @@ func TestFailedPullAndPushKeepTheirMessage(t *testing.T) {
 		result, _ = m.Update(reposLoadedMsg{repos: m.repos, seq: m.reposSeq})
 		if got := result.(Model).statusMsg; !strings.Contains(got, "failed: ") {
 			t.Errorf("status after a failed %s and a reload = %q, want the failure", key, got)
+		}
+	}
+}
+
+type urlRecorder struct {
+	forge.Provider
+	urls *[]string
+}
+
+func (r urlRecorder) BranchURL(owner, repo, branch string) string {
+	*r.urls = append(*r.urls, owner+"/"+repo+" "+branch)
+	return ""
+}
+
+// One checkout can be in two profiles, for example for a repo and its mirror. What
+// one forge returned must never be sent to the other.
+func TestDetailOfSharedCheckoutStaysWithTheProfileOfTheRow(t *testing.T) {
+	const path = "/tmp/app"
+	m := newTestModel()
+	m.loading = false
+	m.grouped = false
+	m.activeProfile = -1
+	m.cfg.Profiles = []config.Profile{
+		{Name: "public", Owner: "pub"},
+		{Name: "private", Owner: "priv", Forge: "forgejo", InstanceURL: "https://git.example.test"},
+	}
+	m.providers = map[string]forge.Provider{}
+	urls := map[string]*[]string{}
+	for _, p := range m.cfg.Profiles {
+		urls[p.Name] = &[]string{}
+		m.providers[p.CodeRemote("app", path).Key()] = urlRecorder{urls: urls[p.Name]}
+		m.branches = append(m.branches, model.BranchInfo{Repo: p.Owner + "/app", RepoPath: path, Profile: p.Name, Name: p.Name + "-branch"})
+		m.runs = append(m.runs, model.WorkflowRun{Repo: p.Owner + "/app", RepoPath: path, Profile: p.Name})
+	}
+	// A checkout is loaded once, for the first profile that has it.
+	m.repos = []model.Repo{{Name: "app", Path: path, Owner: "pub", Profile: "public"}}
+
+	for _, row := range m.branches {
+		detail := m
+		detail.activeTab = tabBranches
+		for i := range m.branches {
+			detail.cursor = i
+			if br, _ := detail.branchAtCursor(); br.Profile == row.Profile {
+				break
+			}
+		}
+		detail, _ = sendSpecialKey(detail, tea.KeyEnter)
+		if !detail.showDetail || detail.detailRepo.Profile != row.Profile {
+			t.Fatalf("%s: details opened = %t for profile %q", row.Profile, detail.showDetail, detail.detailRepo.Profile)
+		}
+		detail.loading, detail.viewPending = false, false
+		if got := detail.detailRemoteBranches(); len(got) != 1 || got[0].Name != row.Name {
+			t.Errorf("%s: remote branches = %+v, want only its own", row.Profile, got)
+		}
+		if got := detail.detailCIRuns(); len(got) != 1 || got[0].Profile != row.Profile {
+			t.Errorf("%s: CI runs = %+v, want only its own", row.Profile, got)
+		}
+		pressInDetail(detail, detailRemoteBranch, detail.detailRepo, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	}
+	for name, want := range map[string]string{"public": "pub/app public-branch", "private": "priv/app private-branch"} {
+		if got := *urls[name]; !slices.Equal(got, []string{want}) {
+			t.Errorf("%s forge got %q, want %q", name, got, want)
 		}
 	}
 }

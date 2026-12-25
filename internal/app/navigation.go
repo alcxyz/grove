@@ -1046,12 +1046,21 @@ func (m Model) repoByName(baseName string) (model.Repo, bool) {
 // repoByRow returns the repo a row belongs to. A row that names its checkout
 // matches only that checkout, never another repo with the same name. Rows
 // without a path match by profile and name, then by name alone.
+//
+// A checkout that is in several profiles is loaded once, for the first of them. The
+// repo returned here has the profile and owner of the row, so that links and lookups
+// go to the forge the row came from.
 func (m Model) repoByRow(repo, profile, repoPath string) (model.Repo, bool) {
 	if repoPath != "" {
 		for _, r := range m.repos {
-			if r.Path == repoPath {
-				return r, true
+			if r.Path != repoPath {
+				continue
 			}
+			if p, ok := profileByName(m.cfg.Profiles, profile); ok && p.Name != r.Profile {
+				r.Profile = p.Name
+				r.Owner = p.CodeRemote(r.Name, r.Path).Owner
+			}
+			return r, true
 		}
 		return model.Repo{}, false
 	}
@@ -1072,11 +1081,13 @@ func (m Model) repoPathForRow(repo, profile, repoPath string) string {
 }
 
 func rowMatchesRepo(repo, profile, repoPath string, r model.Repo) bool {
+	if profile != "" && profile != r.Profile {
+		return false
+	}
 	if repoPath != "" {
 		return repoPath == r.Path
 	}
-	name := localRepoName(repo, repoPath)
-	return name == r.Name && (profile == "" || profile == r.Profile)
+	return localRepoName(repo, repoPath) == r.Name
 }
 
 // repoPathAtCursor returns the local path for the currently selected item by

@@ -808,9 +808,9 @@ profiles:
 	}
 }
 
-// Without an owner grove contacts no forge. It must not guess one: the names of the
-// repos it finds would go there.
-func TestLoadWithoutOwnerContactsNoForge(t *testing.T) {
+// Without an owner grove looks up no repo on a forge. It must not guess one: the
+// names of the repos it finds would go there.
+func TestLoadGuessesNoOwner(t *testing.T) {
 	for _, content := range []string{"", "refresh_secs: 60\n", "base_paths: [/src]\n"} {
 		writeXDGConfig(t, content)
 		if cfg, _, err := Load(); err != nil || len(cfg.Profiles) != 1 || cfg.Profiles[0].Owner != "" {

@@ -869,21 +869,21 @@ func (m Model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "[":
 		// Skip to prev item with a different repo.
-		cur := m.detailRepo.Path
+		cur := m.detailRepo
 		for m.cursor > 0 {
 			m.cursor--
-			if r, ok := m.repoForDetailNav(m.cursor); ok && r.Path != cur {
+			if r, ok := m.repoForDetailNav(m.cursor); ok && (r.Path != cur.Path || r.Profile != cur.Profile) {
 				return loadAt(m.cursor)
 			}
 		}
 		return loadAt(m.cursor)
 	case "]":
 		// Skip to next item with a different repo.
-		cur := m.detailRepo.Path
+		cur := m.detailRepo
 		ll := m.listLen() - 1
 		for m.cursor < ll {
 			m.cursor++
-			if r, ok := m.repoForDetailNav(m.cursor); ok && r.Path != cur {
+			if r, ok := m.repoForDetailNav(m.cursor); ok && (r.Path != cur.Path || r.Profile != cur.Profile) {
 				return loadAt(m.cursor)
 			}
 		}

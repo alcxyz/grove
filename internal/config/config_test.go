@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -777,6 +778,8 @@ func writeXDGConfig(t *testing.T, content string) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir) // can hold a legacy config
+	t.Setenv("USERPROFILE", dir)
 }
 
 func TestLoad_InvalidYAMLReturnsError(t *testing.T) {
@@ -805,6 +808,49 @@ profiles:
 	}
 }
 
+// Without an owner grove contacts no forge. It must not guess one: the names of the
+// repos it finds would go there.
+func TestLoadWithoutOwnerContactsNoForge(t *testing.T) {
+	for _, content := range []string{"", "refresh_secs: 60\n", "base_paths: [/src]\n"} {
+		writeXDGConfig(t, content)
+		if cfg, _, err := Load(); err != nil || len(cfg.Profiles) != 1 || cfg.Profiles[0].Owner != "" {
+			t.Errorf("config %q: profiles = %+v, %v; want one without an owner", content, cfg.Profiles, err)
+		}
+	}
+	if err := os.Remove(ConfigPath()); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _, err := Load(); err != nil || len(cfg.Profiles) != 1 || cfg.Profiles[0].Owner != "" {
+		t.Errorf("no config: profiles = %+v, %v; want one without an owner", cfg.Profiles, err)
+	}
+}
+
+// Repos are matched to their profile by name. With one name for two profiles, the
+// repos of one would be looked up with the owner of the other.
+func TestLoadMakesProfileNamesUnique(t *testing.T) {
+	writeXDGConfig(t, `profiles:
+  - {name: Work, owner: acme}
+  - {name: Work}
+  - {name: Work (2)}
+  - {name: profile 5}
+  - {}
+`)
+	cfg, warnings, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range cfg.Profiles {
+		names = append(names, p.Name)
+	}
+	if want := []string{"Work", "Work (3)", "Work (2)", "profile 5", "profile 5 (2)"}; !slices.Equal(names, want) {
+		t.Errorf("names = %q, want %q", names, want)
+	}
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "Work (3)") {
+		t.Errorf("warnings = %q, want one for each renamed profile", warnings)
+	}
+}
+
 func TestLoad_EmptyFileUsesDefaults(t *testing.T) {
 	writeXDGConfig(t, "")
 	cfg, warnings, err := Load()
@@ -814,7 +860,7 @@ func TestLoad_EmptyFileUsesDefaults(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Errorf("unexpected warnings: %v", warnings)
 	}
-	if len(cfg.Profiles) != 1 || cfg.Profiles[0].Owner != Default.Org {
+	if len(cfg.Profiles) != 1 || !slices.Equal(cfg.Profiles[0].Prefixes, Default.Prefixes) {
 		t.Errorf("expected synthesised default profile, got %+v", cfg.Profiles)
 	}
 }

@@ -81,8 +81,9 @@ type Config struct {
 	ScreensaverSecs int       `yaml:"screensaver_secs"`
 }
 
+// Default has no owner, so that grove looks up no repo on a forge until one is
+// configured.
 var Default = Config{
-	Org:             "my-org",
 	Prefixes:        []string{"service-", "platform-"},
 	RefreshSecs:     300,
 	ScreensaverSecs: 300,
@@ -203,17 +204,13 @@ func Load() (Config, []string, error) {
 	// If no profiles defined, synthesize one from legacy flat fields.
 	synthesized := len(cfg.Profiles) == 0
 	if synthesized {
-		org := cfg.Org
-		if org == "" {
-			org = Default.Org
-		}
 		prefixes := cfg.Prefixes
 		if len(prefixes) == 0 {
 			prefixes = Default.Prefixes
 		}
 		cfg.Profiles = []Profile{{
 			Name:      "default",
-			Owner:     org,
+			Owner:     cfg.Org,
 			BasePaths: cfg.BasePaths,
 			BasePath:  cfg.BasePath,
 			Prefixes:  prefixes,
@@ -222,6 +219,7 @@ func Load() (Config, []string, error) {
 	}
 
 	normaliseProfiles(&cfg, synthesized)
+	warnings = append(warnings, uniqueProfileNames(cfg.Profiles)...)
 
 	return cfg, warnings, nil
 }
@@ -292,6 +290,32 @@ func normaliseProfiles(cfg *Config, fillPrefixDefaults bool) {
 			p.Name = fmt.Sprintf("profile %d", i+1)
 		}
 	}
+}
+
+// uniqueProfileNames numbers profiles that repeat the name of an earlier one, and
+// returns a warning for each. Repos are matched to their profile by its name.
+func uniqueProfileNames(profiles []Profile) []string {
+	taken := make(map[string]bool)
+	for _, p := range profiles {
+		taken[p.Name] = true
+	}
+	var warnings []string
+	seen := make(map[string]bool)
+	for i := range profiles {
+		name := profiles[i].Name
+		if !seen[name] {
+			seen[name] = true
+			continue
+		}
+		unique := name
+		for n := 2; taken[unique]; n++ {
+			unique = fmt.Sprintf("%s (%d)", name, n)
+		}
+		taken[unique] = true
+		profiles[i].Name = unique
+		warnings = append(warnings, fmt.Sprintf("more than one profile is named %q: one is shown as %q", name, unique))
+	}
+	return warnings
 }
 
 func expandHome(path, home string) string {

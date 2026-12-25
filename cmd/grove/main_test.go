@@ -35,7 +35,8 @@ func TestResolveBasePathsNeverReplacesMissingPaths(t *testing.T) {
 }
 
 // The first start writes the example config and uses it right away. It must not
-// scan directories that may exist, since every repo found is looked up on GitHub.
+// scan directories that may exist. Repos can still be found there, for example in
+// directories given as arguments, so it must not ask a forge about them either.
 func TestExampleConfigScansOnlyPlaceholders(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -50,6 +51,11 @@ func TestExampleConfigScansOnlyPlaceholders(t *testing.T) {
 	cfg, warnings, err := config.Load()
 	if err != nil || len(warnings) != 0 || len(cfg.Profiles) == 0 {
 		t.Fatalf("Load = %d profiles, warnings %q, error %v", len(cfg.Profiles), warnings, err)
+	}
+	for _, remote := range append(cfg.AllRemotes(), cfg.PathDependentRemotes()...) {
+		if remote.Owner != "" {
+			t.Errorf("the example config looks up repos of %q on %s", remote.Owner, remote.EffectiveForge())
+		}
 	}
 	placeholder := filepath.Join(home, "path", "to") + string(filepath.Separator)
 	for _, p := range cfg.Profiles {

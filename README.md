@@ -105,7 +105,7 @@ mv grove ~/.local/bin/
 
 ## Configuration
 
-On first run grove writes an example config to `$XDG_CONFIG_HOME/grove/config.yaml` (usually `~/.config/grove/config.yaml`). Edit it to match your setup:
+On first run grove writes an example config to `$XDG_CONFIG_HOME/grove/config.yaml` (usually `~/.config/grove/config.yaml`). Its paths are placeholders and its profiles have no owner. Grove looks up repos on a forge only where the profile, or one of its `social`, `ci`, `groups` or `repos` entries, sets an `owner`. Edit it to match your setup:
 
 ```yaml
 profiles:

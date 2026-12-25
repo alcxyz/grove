@@ -293,6 +293,17 @@ func TestCacheKey_ChangesOnGroupOrder(t *testing.T) {
 	}
 }
 
+// An override that names github replaces an inherited forge; one that names
+// none keeps it.
+func TestCacheKey_ChangesOnExplicitGitHub(t *testing.T) {
+	key := func(social Remote) string {
+		return Config{Profiles: []Profile{{Name: "p", Forge: "forgejo", Groups: []Group{{Name: "g", Match: "a", Social: social}}}}}.CacheKey()
+	}
+	if key(Remote{}) == key(Remote{Forge: "github"}) {
+		t.Error("an explicit github override should change the key")
+	}
+}
+
 func TestCacheKey_ChangesOnRemoteProjectChange(t *testing.T) {
 	c1 := Config{Profiles: []Profile{{
 		Name:    "ado",
@@ -494,6 +505,44 @@ func TestMergeRemoteClearsForgeSpecificFieldsWhenForgeChanges(t *testing.T) {
 	}
 	if got.InstanceURL != "" || got.Project != "" || got.TokenFile != "" || got.AuthMode != "" || got.CloneProto != "" || got.SSHHost != "" {
 		t.Fatalf("forge-specific fields should be cleared when forge changes: %+v", got)
+	}
+}
+
+func TestMatchPathKeepsTrailingSeparator(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("HOME", root)
+	for matchPath, want := range map[string]string{
+		"~/repos/":  root + "/repos/",
+		"~/repos":   root + "/repos",
+		"~/":        root + "/",
+		"repos/":    root + "/repos/",
+		"./repos/a": root + "/repos/a",
+		"/srv/":     "/srv/",
+		"":          "",
+	} {
+		cfg := Config{Profiles: []Profile{{Name: "p", Groups: []Group{{Name: "g", MatchPath: matchPath}}}}}
+		normaliseProfiles(&cfg, false)
+		p := cfg.Profiles[0]
+		if got := p.Groups[0].MatchPath; got != want {
+			t.Errorf("match_path %q = %q, want %q", matchPath, got, want)
+		}
+		if matchPath == "~/repos/" && p.GroupFor("app", root+"/repos-private/app") == "g" {
+			t.Errorf("match_path %q matches a sibling directory", matchPath)
+		}
+	}
+}
+
+func TestMergeRemoteClearsSSHHostWhenInstanceChanges(t *testing.T) {
+	base := Remote{Forge: "forgejo", InstanceURL: "https://one.example", CloneProto: "ssh", SSHHost: "ssh.one.example"}
+	if got := mergeRemote(base, Remote{InstanceURL: "https://two.example"}); got.SSHHost != "" || got.CloneProto != "ssh" {
+		t.Errorf("other instance: %+v", got)
+	}
+	if got := mergeRemote(base, Remote{InstanceURL: "https://two.example", SSHHost: "ssh.two.example"}); got.SSHHost != "ssh.two.example" {
+		t.Errorf("other instance with its own ssh_host: %+v", got)
+	}
+	if got := mergeRemote(base, Remote{InstanceURL: "https://one.example/"}); got.SSHHost != "ssh.one.example" {
+		t.Errorf("same instance: %+v", got)
 	}
 }
 

@@ -245,6 +245,7 @@ func unknownKeyWarnings(path string, data []byte) []string {
 }
 
 // normaliseProfiles normalises each profile: merge legacy base_path, expand ~,
+// make checkout paths absolute so that the TUI and clone compare the same paths,
 // and (when fillPrefixDefaults is true) fill in default prefixes for profiles
 // that have none. fillPrefixDefaults is true only for synthesized profiles;
 // explicitly-defined profiles with empty prefixes match all repos.
@@ -260,17 +261,17 @@ func normaliseProfiles(cfg *Config, fillPrefixDefaults bool) {
 		expandRemoteHome(&p.Social, home)
 		expandRemoteHome(&p.CI, home)
 		for j, path := range p.BasePaths {
-			p.BasePaths[j] = expandHome(path, home)
+			p.BasePaths[j] = absPath(expandHome(path, home))
 		}
 		for j, path := range p.RepoPaths {
-			p.RepoPaths[j] = expandHome(path, home)
+			p.RepoPaths[j] = absPath(expandHome(path, home))
 		}
 		for j, path := range p.ExcludePaths {
-			p.ExcludePaths[j] = expandHome(path, home)
+			p.ExcludePaths[j] = absPath(expandHome(path, home))
 		}
 		for j, g := range p.Groups {
-			p.Groups[j].BasePath = expandHome(g.BasePath, home)
-			p.Groups[j].MatchPath = expandHome(g.MatchPath, home)
+			p.Groups[j].BasePath = absPath(expandHome(g.BasePath, home))
+			p.Groups[j].MatchPath = matchPrefix(g.MatchPath, home)
 			expandRemoteHome(&p.Groups[j].Code, home)
 			expandRemoteHome(&p.Groups[j].Social, home)
 			expandRemoteHome(&p.Groups[j].CI, home)
@@ -298,6 +299,32 @@ func expandHome(path, home string) string {
 		return filepath.Join(home, path[1:])
 	}
 	return path
+}
+
+// absPath resolves a relative path against the working directory. An empty path
+// stays empty, and a path that cannot be resolved is returned unchanged.
+func absPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
+// matchPrefix expands ~ in a match_path and makes it absolute. It is a plain path
+// prefix, so its trailing separator, which cleaning a path removes, is kept:
+// "~/repos/" must not match "~/repos-private".
+func matchPrefix(prefix, home string) string {
+	if prefix == "" || filepath.IsAbs(prefix) {
+		return prefix
+	}
+	abs := absPath(expandHome(prefix, home))
+	if os.IsPathSeparator(prefix[len(prefix)-1]) && !os.IsPathSeparator(abs[len(abs)-1]) {
+		abs += string(os.PathSeparator)
+	}
+	return abs
 }
 
 func expandRemoteHome(remote *Remote, home string) {
@@ -368,25 +395,25 @@ func (p Profile) cacheKeyPart(prefixes string) string {
 			g.Name,
 			g.Match,
 			g.MatchPath,
-			g.Code.Key(),
-			g.Social.Key(),
-			g.CI.Key(),
+			g.Code.overrideKey(),
+			g.Social.overrideKey(),
+			g.CI.overrideKey(),
 		}, "|"))
 	}
 	var repoParts []string
 	for _, r := range p.Repos {
 		repoParts = append(repoParts, strings.Join([]string{
 			r.Name,
-			r.Code.Key(),
-			r.Social.Key(),
-			r.CI.Key(),
+			r.Code.overrideKey(),
+			r.Social.overrideKey(),
+			r.CI.overrideKey(),
 		}, "|"))
 	}
 	return strings.Join([]string{
 		p.Name,
 		p.codeDefaults().Key(),
-		p.Social.Key(),
-		p.CI.Key(),
+		p.Social.overrideKey(),
+		p.CI.overrideKey(),
 		prefixes,
 		strings.Join(basePaths, ","),
 		strings.Join(repoPaths, ","),
@@ -479,6 +506,12 @@ func (r Remote) Key() string {
 	}, "|")
 }
 
+// overrideKey identifies r as an override. Unlike Key it tells a forge that is
+// not set, and so inherited, from an explicit github.
+func (r Remote) overrideKey() string {
+	return r.Forge + "|" + r.Key()
+}
+
 // RepoName returns the remote repository name for a local repo name.
 func (r Remote) RepoName(localName string) string {
 	if r.Repo != "" {
@@ -527,11 +560,12 @@ func mergeRemote(base, override Remote) Remote {
 		base.Forge = override.Forge
 	}
 	if override.InstanceURL != "" {
-		// Credentials belong to an instance. Apply only credentials supplied
-		// by this override after changing the instance.
+		// Credentials and the SSH host belong to an instance. Apply only those
+		// supplied by this override after changing the instance.
 		if base.EffectiveForge() != "github" && strings.TrimRight(base.InstanceURL, "/") != strings.TrimRight(override.InstanceURL, "/") {
 			base.TokenFile = ""
 			base.AuthMode = ""
+			base.SSHHost = ""
 		}
 		base.InstanceURL = override.InstanceURL
 	}

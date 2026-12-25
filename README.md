@@ -187,7 +187,7 @@ screensaver_secs: 300
 
 Groups support two matching strategies: `match` matches against the repo name (prefix or substring), and `match_path` matches against the repo's filesystem path (prefix). Both can be used on the same group — either matching puts the repo in that group. First matching group wins; unmatched repos go to "other".
 
-`base_paths` scan immediate child directories for git repositories. `repo_paths` adds exact repository directories, which is useful for one-off repos that belong to a profile but live inside another profile's directory tree. `exclude_paths` and `exclude_repos` omit nested directories or specific local repo names from a profile.
+`base_paths` scan immediate child directories for git repositories. `repo_paths` adds exact repository directories, which is useful for one-off repos that belong to a profile but live inside another profile's directory tree. `exclude_paths` and `exclude_repos` omit nested directories or specific local repo names from a profile. Relative paths, including `match_path`, resolve against the directory grove starts in.
 
 Remote resolution is concern-specific:
 
@@ -202,9 +202,9 @@ Remote resolution is concern-specific:
 - `ssh_host` overrides the SSH clone host when it differs from the forge web/API host
 
 Resolution order is: profile defaults, then matching group override, then per-repo override.
-For non-GitHub forges, an override that changes `instance_url` resets inherited `token_file` and
-`auth_mode` settings. Configure either explicitly in that override when needed
-for the new instance. An unchanged URL (including a trailing slash) retains
+For non-GitHub forges, an override that changes `instance_url` resets inherited `token_file`,
+`auth_mode` and `ssh_host` settings. Configure them explicitly in that override when
+needed for the new instance. An unchanged URL (including a trailing slash) retains
 those defaults.
 
 The legacy single-profile format (`base_path`, `org`, `prefixes` at the top level) is still supported and auto-migrates to a single profile.

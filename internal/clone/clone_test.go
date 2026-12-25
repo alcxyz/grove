@@ -141,6 +141,51 @@ func TestCloneUsesMatchPathRemoteAtDestination(t *testing.T) {
 	}
 }
 
+// The TUI resolves checkouts by absolute path, so clone has to as well.
+func TestCloneResolvesRelativePaths(t *testing.T) {
+	for _, matchPath := range []string{"repos", "repos/", "./repos/a", "/repos"} {
+		testCloneRelative(t, matchPath)
+	}
+}
+
+func testCloneRelative(t *testing.T, matchPath string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Chdir(root)
+	if filepath.IsAbs(matchPath) {
+		matchPath = root + matchPath
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "cfg"))
+	if err := os.MkdirAll(filepath.Join(root, "cfg", "grove"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `profiles:
+  - name: p
+    owner: org
+    base_paths: [repos]
+    exclude_paths: [` + filepath.Join(root, "repos", "skip") + `, repos/also]
+    groups:
+      - name: g
+        match_path: ` + matchPath + `
+        code: {owner: other}
+`
+	if err := os.WriteFile(filepath.Join(root, "cfg", "grove", "config.yaml"), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeProvider(map[string][]string{"org": {"app"}, "other": {"app", "skip", "also"}})
+	if err := run(cfg, nil, fake.factory()); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{filepath.Join(root, "repos", "app"): " other/app"}
+	if !reflect.DeepEqual(fake.cloned, want) {
+		t.Errorf("match_path %q: cloned = %v, want %v", matchPath, fake.cloned, want)
+	}
+}
+
 func TestCloneReportsFailures(t *testing.T) {
 	cfg := config.Config{Profiles: []config.Profile{{Name: "p", Owner: "org", BasePaths: []string{t.TempDir()}}}}
 

@@ -1121,7 +1121,7 @@ func (m Model) repoPathAtCursor() string {
 		for _, g := range m.groupedActivity() {
 			for _, c := range g.Commits {
 				if flat == m.cursor {
-					return c.RepoPath
+					return m.repoPathForRow(c.Repo, c.Profile, c.RepoPath)
 				}
 				flat++
 			}
@@ -1498,7 +1498,7 @@ func (m *Model) buildDetailItems() {
 // diffTotalLines returns the total number of rendered lines in the diff pane,
 // matching what RenderDiff emits (2 header lines + content lines + trailing blank).
 func (m Model) diffTotalLines() int {
-	content := ui.RenderDiff(m.diffRepo, m.diffHash, m.diffContent, m.diffPreColored)
+	content := ui.RenderDiff(m.diffCommit.Repo, m.diffCommit.Hash, m.diffContent, m.diffPreColored)
 	return len(strings.Split(content, "\n"))
 }
 

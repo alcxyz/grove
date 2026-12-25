@@ -289,7 +289,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.diffContent = msg.content
 		m.diffPreColored = msg.preColored
 		m.loading = false
-		m.statusMsg = fmt.Sprintf("%s/%s", m.diffRepo, m.diffHash)
+		m.statusMsg = fmt.Sprintf("%s/%s", m.diffCommit.Repo, m.diffCommit.Hash)
 
 	case versionCheckMsg:
 		m.latestVersion = msg.latest
@@ -556,8 +556,7 @@ func (m *Model) startDetail(repo model.Repo) tea.Cmd {
 // previous diff.
 func (m *Model) startDiff(c model.Commit) tea.Cmd {
 	m.showDiff = true
-	m.diffRepo = c.Repo
-	m.diffHash = c.Hash
+	m.diffCommit = c
 	m.diffContent = ""
 	m.diffPreColored = false
 	m.diffScroll = 0
@@ -577,6 +576,14 @@ func (m *Model) nextView() int {
 // checkoutNotLoaded is the status for a row whose local repo is not among the
 // loaded ones, for example cached data for a checkout that has moved.
 const checkoutNotLoaded = "local checkout not loaded"
+
+// noCheckoutStatus explains why there is no checkout to act on at the cursor.
+func (m Model) noCheckoutStatus() string {
+	if m.cursor < m.listLen() {
+		return checkoutNotLoaded
+	}
+	return "no repo selected"
+}
 
 // openAtCursor opens the in-app view for the selected row: the diff on the
 // Activity tab, the repo's detail pane on every other tab.
@@ -625,32 +632,30 @@ func (m Model) handleDiffKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "backspace", "q":
 		m.showDiff = false
 	case "o":
-		if c, ok := m.commitAtCursor(); ok {
-			if r, ok := m.repoByRow(c.Repo, c.Profile, c.RepoPath); !ok {
-				m.statusMsg = checkoutNotLoaded
-			} else if r.Owner != "" {
-				if profile, ok := profileByName(m.cfg.Profiles, r.Profile); ok {
-					remote := profile.CodeRemote(r.Name, r.Path)
-					if prov := providerForRemote(m.providers, remote); prov != nil {
-						return m, openURLCmd(prov.CommitURL(remote.Owner, remote.RepoName(r.Name), c.Hash))
-					}
+		c := m.diffCommit
+		if r, ok := m.repoByRow(c.Repo, c.Profile, c.RepoPath); !ok {
+			m.statusMsg = checkoutNotLoaded
+		} else if r.Owner != "" {
+			if profile, ok := profileByName(m.cfg.Profiles, r.Profile); ok {
+				remote := profile.CodeRemote(r.Name, r.Path)
+				if prov := providerForRemote(m.providers, remote); prov != nil {
+					return m, openURLCmd(prov.CommitURL(remote.Owner, remote.RepoName(r.Name), c.Hash))
 				}
-			} else {
-				m.statusMsg = "no forge owner configured"
 			}
 		} else {
-			m.statusMsg = "nothing selected"
+			m.statusMsg = "no forge owner configured"
 		}
-	case "e":
-		if c, ok := m.commitAtCursor(); ok {
-			return m, launchNvim(c.RepoPath)
+	case "e", " ":
+		c := m.diffCommit
+		path := m.repoPathForRow(c.Repo, c.Profile, c.RepoPath)
+		if path == "" {
+			m.statusMsg = checkoutNotLoaded
+			return m, nil
 		}
-		m.statusMsg = "nothing selected"
-	case " ":
-		if c, ok := m.commitAtCursor(); ok {
-			return m, launchDiffnav(c.RepoPath, c.Hash)
+		if key == "e" {
+			return m, launchNvim(path)
 		}
-		m.statusMsg = "nothing selected"
+		return m, launchDiffnav(path, c.Hash)
 	case "j", "down":
 		m.diffScroll++
 		m.clampDiffScroll()
@@ -1151,7 +1156,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabActivity:
 			if c, ok := m.commitAtCursor(); ok {
-				return m, launchDiffnav(c.RepoPath, c.Hash)
+				if path := m.repoPathAtCursor(); path != "" {
+					return m, launchDiffnav(path, c.Hash)
+				}
+				m.statusMsg = checkoutNotLoaded
+				return m, nil
 			}
 			m.statusMsg = "nothing selected"
 		case tabIssues:
@@ -1181,7 +1190,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if path := m.repoPathAtCursor(); path != "" {
 			return m, launchNvim(path)
 		}
-		m.statusMsg = "no repo selected"
+		m.statusMsg = m.noCheckoutStatus()
 	case "p":
 		// p = git pull the repo for the selected item (all tabs).
 		if path := m.repoPathAtCursor(); path != "" {
@@ -1196,7 +1205,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return statusMsg(fmt.Sprintf("Pulled %s", name))
 			}
 		}
-		m.statusMsg = "no repo selected"
+		m.statusMsg = m.noCheckoutStatus()
 	case "P":
 		// P = git push the repo for the selected item (all tabs).
 		if path := m.repoPathAtCursor(); path != "" {
@@ -1211,7 +1220,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return statusMsg(fmt.Sprintf("Pushed %s", name))
 			}
 		}
-		m.statusMsg = "no repo selected"
+		m.statusMsg = m.noCheckoutStatus()
 	case "o":
 		// o = open in browser.
 		switch m.activeTab {

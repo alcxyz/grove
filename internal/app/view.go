@@ -20,7 +20,7 @@ func (m Model) infoBarParts() []string {
 	}
 	if m.showDiff {
 		return []string{
-			fmt.Sprintf("%s  %s", m.diffRepo, m.diffHash),
+			fmt.Sprintf("%s  %s", m.diffCommit.Repo, m.diffCommit.Hash),
 			"j/k scroll",
 			"[/] next/prev commit",
 			"{/} files",
@@ -281,7 +281,7 @@ func (m Model) View() string {
 		b.WriteString(strings.Join(lines[start:end], "\n"))
 	} else if m.showDiff {
 		// Diff pane — render full content, slice to viewport using diffScroll.
-		content := ui.RenderDiff(m.diffRepo, m.diffHash, m.diffContent, m.diffPreColored)
+		content := ui.RenderDiff(m.diffCommit.Repo, m.diffCommit.Hash, m.diffContent, m.diffPreColored)
 		lines := strings.Split(content, "\n")
 		start := m.diffScroll
 		if start > len(lines) {

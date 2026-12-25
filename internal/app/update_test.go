@@ -592,7 +592,7 @@ func TestUnknownCheckoutPathSelectsNoRepo(t *testing.T) {
 	for _, tc := range []struct {
 		tab tab
 		key string
-	}{{tabBranches, " "}, {tabActivity, "o"}} {
+	}{{tabBranches, " "}, {tabActivity, "o"}, {tabActivity, " "}, {tabActivity, "e"}, {tabActivity, "p"}, {tabActivity, "P"}} {
 		m.activeTab = tc.tab
 		m.statusMsg = ""
 		if m = sendKey(m, tc.key); m.statusMsg != checkoutNotLoaded {
@@ -672,13 +672,13 @@ func TestDiffIgnoresObsoleteResponse(t *testing.T) {
 
 	result, _ := m.Update(diffLoadedMsg{seq: first, content: "old"})
 	m = result.(Model)
-	if m.diffContent != "" || m.diffRepo != "two" || m.diffHash != "bbb" {
-		t.Fatalf("obsolete diff applied: %q for %s/%s", m.diffContent, m.diffRepo, m.diffHash)
+	if m.diffContent != "" || m.diffCommit.Repo != "two" || m.diffCommit.Hash != "bbb" {
+		t.Fatalf("obsolete diff applied: %q for %s/%s", m.diffContent, m.diffCommit.Repo, m.diffCommit.Hash)
 	}
 	// Another load finishing does not end the wait for the diff.
 	result, _ = m.Update(prsLoadedMsg{})
 	m = sendKey(result.(Model), "[")
-	if m.diffHash != "bbb" {
+	if m.diffCommit.Hash != "bbb" {
 		t.Fatalf("diff keys were accepted while the diff was loading")
 	}
 
@@ -686,6 +686,53 @@ func TestDiffIgnoresObsoleteResponse(t *testing.T) {
 	m = result.(Model)
 	if m.diffContent != "new" || m.viewPending {
 		t.Fatalf("current diff not applied: %q pending=%v", m.diffContent, m.viewPending)
+	}
+}
+
+// Diff keys act on the commit on screen, not on the row the cursor moved to.
+func TestDiffKeysUseDisplayedCommit(t *testing.T) {
+	shown := model.Commit{Repo: "one", RepoPath: "/tmp/one", Hash: "aaa", Profile: "work"}
+	other := model.Commit{Repo: "two", RepoPath: "/tmp/two", Hash: "bbb", Profile: "home"}
+	for name, change := range map[string]func(Model) Model{
+		"profile click": func(m Model) Model {
+			for x := 0; x < m.width; x++ {
+				if m.profileAtX(x) == 1 {
+					result, _ := m.Update(tea.MouseMsg{X: x, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+					return result.(Model)
+				}
+			}
+			t.Fatal("no profile tab to click")
+			return m
+		},
+		"refresh without the commit": func(m Model) Model {
+			result, _ := m.Update(activityLoadedMsg{commits: []model.Commit{other}})
+			return result.(Model)
+		},
+	} {
+		m := newTestModel()
+		m.loading = false
+		m.grouped = false
+		m.width, m.height = 120, 40
+		m.cfg.Profiles = []config.Profile{{Name: "work"}, {Name: "home"}}
+		m.activeProfile = -1
+		m.activeTab = tabActivity
+		// Only the other commit's checkout is loaded, so acting on it would not
+		// report a missing checkout.
+		m.repos = []model.Repo{{Name: "two", Path: "/tmp/two", Profile: "home"}}
+		m.activity = []model.Commit{shown, other}
+
+		m, _ = sendSpecialKey(m, tea.KeyEnter)
+		result, _ := m.Update(diffLoadedMsg{seq: m.viewSeq, content: "patch"})
+		m = change(result.(Model))
+		if c, ok := m.commitAtCursor(); !ok || c.Hash != "bbb" {
+			t.Fatalf("%s: cursor is on %q, want the other commit", name, c.Hash)
+		}
+		for _, key := range []string{"o", "e", " "} {
+			m.statusMsg = ""
+			if m = sendKey(m, key); !m.showDiff || m.diffCommit.Hash != "aaa" || m.statusMsg != checkoutNotLoaded {
+				t.Errorf("%s, key %q: diff shown=%v of %q, status %q", name, key, m.showDiff, m.diffCommit.Hash, m.statusMsg)
+			}
+		}
 	}
 }
 

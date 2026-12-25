@@ -183,10 +183,9 @@ type Model struct {
 	// Diff view (tab 4 enter)
 	showDiff       bool
 	diffContent    string
-	diffRepo       string
-	diffHash       string
-	diffPreColored bool // true when content is already ANSI-colored (e.g. via delta)
-	diffScroll     int  // scroll offset within the diff content
+	diffCommit     model.Commit // the commit on screen, whatever row the cursor is on
+	diffPreColored bool         // true when content is already ANSI-colored (e.g. via delta)
+	diffScroll     int          // scroll offset within the diff content
 
 	// Help overlay (two pages, cycled with tab)
 	showHelp bool

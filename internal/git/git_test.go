@@ -493,3 +493,62 @@ func TestClearRepoEnv(t *testing.T) {
 		t.Errorf("branch = %q, want the one of the directory git runs in", got)
 	}
 }
+
+// With automatic stashes git would first stash and reset the checkout, which
+// deletes an ignored directory in the place of a tracked file.
+func TestPullDoesNotStash(t *testing.T) {
+	for _, setting := range []string{"merge.autoStash", "pull.autoStash"} {
+		t.Run(setting, func(t *testing.T) { testPullDoesNotStash(t, setting) })
+	}
+}
+
+func testPullDoesNotStash(t *testing.T, setting string) {
+	t.Helper()
+	root := t.TempDir()
+	remote, local := filepath.Join(root, "remote"), filepath.Join(root, "local")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitCmd(t, root, "init", "-b", "main", remote)
+	gitCmd(t, remote, "config", "user.email", "grove@example.test")
+	gitCmd(t, remote, "config", "user.name", "Grove Test")
+	write(filepath.Join(remote, "config"), "tracked\n")
+	write(filepath.Join(remote, "notes.txt"), "tracked\n")
+	gitCmd(t, remote, "add", ".")
+	gitCmd(t, remote, "commit", "-m", "initial")
+	gitCmd(t, root, "clone", remote, local)
+	write(filepath.Join(remote, "other.txt"), "new\n")
+	gitCmd(t, remote, "add", ".")
+	gitCmd(t, remote, "commit", "-m", "add other")
+
+	gitCmd(t, local, "config", setting, "true")
+	gitCmd(t, local, "config", "user.email", "grove@example.test")
+	gitCmd(t, local, "config", "user.name", "Grove Test")
+	gitCmd(t, local, "rm", "-q", "config")
+	write(filepath.Join(local, ".git", "info", "exclude"), "config/\n")
+	kept := map[string]string{
+		filepath.Join(local, "config", "local.yml"): "ignored\n",
+		filepath.Join(local, "notes.txt"):           "local change\n",
+	}
+	for path, content := range kept {
+		write(path, content)
+	}
+	pullErr := Pull(local, nil)
+	for path, content := range kept {
+		if got, err := os.ReadFile(path); err != nil || string(got) != content {
+			t.Errorf("%s = %q, %v; want the local content", path, got, err)
+		}
+	}
+	if pullErr != nil {
+		t.Errorf("Pull of an unrelated file: %v", pullErr)
+	}
+	if _, err := os.Stat(filepath.Join(local, "other.txt")); err != nil {
+		t.Error(err)
+	}
+}

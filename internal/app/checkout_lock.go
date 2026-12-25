@@ -1,11 +1,15 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+// errDirLocked is the error of lockDir for a directory that is already locked.
+var errDirLocked = errors.New("already locked")
 
 // checkoutLock marks a checkout as in use by one command.
 type checkoutLock struct {
@@ -30,8 +34,8 @@ type checkoutDoneMsg struct {
 
 // lockCheckout reserves the checkout at path for a pull, a push or a lazygit
 // session. These must not overlap: a branch switch during a pull or push makes it
-// act on the other branch. If the checkout is in use, also by another grove, it
-// says so in the status line and returns nil.
+// act on the other branch. If the checkout is in use, also by another grove, or
+// cannot be locked, it says so in the status line and returns nil.
 //
 // The command must end with the message that the lock's done returns for its
 // result, which releases the checkout. For lazygit that is after the original
@@ -43,9 +47,13 @@ func (m *Model) lockCheckout(path, action string) *checkoutLock {
 			return nil
 		}
 	}
-	dir, busy := lockDir(path)
-	if busy {
+	dir, err := lockDir(path)
+	if errors.Is(err, errDirLocked) {
 		m.statusMsg = fmt.Sprintf("%s is busy: another grove, or git started by one, is using it", repoBaseName(path))
+		return nil
+	}
+	if err != nil {
+		m.statusMsg = fmt.Sprintf("%s cannot be locked: %v", repoBaseName(path), err)
 		return nil
 	}
 	lock := &checkoutLock{path: path, action: action, dir: dir}

@@ -69,8 +69,7 @@ func runCommand(timeout time.Duration, dir, input, name string, args ...string) 
 
 // runChange runs a git command that changes the checkout at path or depends on its
 // branch. Such a command must finish even if grove ends before it, so it has no
-// pipe to grove: git would die writing to it, for example after it put local
-// changes aside for a pull. It also inherits lock, the locked directory of the
+// pipe to grove: git would die writing to it after grove ended. It also inherits lock, the locked directory of the
 // checkout, unless that is nil, so the checkout stays locked until it ends.
 func runChange(lock *os.File, path string, args ...string) error {
 	stderr, err := os.CreateTemp("", "grove-git-")
@@ -114,7 +113,7 @@ func newCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd
 // commandError describes the failure of a command in one short line, because the
 // status line has no room for more. It names only the subcommand.
 func commandError(ctx context.Context, timeout time.Duration, err error, stderr, name string, args []string) error {
-	if len(args) > 2 && args[0] == "-c" {
+	for len(args) > 2 && args[0] == "-c" {
 		args = args[2:]
 	}
 	cmdLine := name
@@ -428,7 +427,10 @@ func Pull(path string, lock *os.File) error {
 	if strings.Contains(branch, "=") {
 		return fmt.Errorf("it could overwrite ignored files, because branch %s has = in its name", branch)
 	}
-	return runChange(lock, path, "-c", key+"=--no-overwrite-ignore", "pull", "--ff-only", "--no-rebase")
+	// A stash made before the pull would delete an ignored directory that is in the
+	// place of a tracked file. Before Git 2.27 the option --no-autostash was only
+	// valid for a rebase, so this uses the settings.
+	return runChange(lock, path, "-c", key+"=--no-overwrite-ignore", "-c", "merge.autoStash=false", "-c", "pull.autoStash=false", "pull", "--ff-only", "--no-rebase")
 }
 
 // Push runs git push, which gets lock, see runChange.

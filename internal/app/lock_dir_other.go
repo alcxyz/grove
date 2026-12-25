@@ -4,6 +4,6 @@ package app
 
 import "os"
 
-func lockDir(string) (dir *os.File, busy bool) { return nil, false }
+func lockDir(string) (*os.File, error) { return nil, nil }
 
 func unlockDir(*os.File) {}

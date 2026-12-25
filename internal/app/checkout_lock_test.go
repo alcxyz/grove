@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"flag"
 	"os"
 	"os/exec"
@@ -183,9 +184,8 @@ func TestCheckoutIsLockedForOtherProcesses(t *testing.T) {
 }
 
 // Git keeps running when grove is killed. The checkout must stay locked, and git
-// must be able to finish: a pull can have put local changes aside. The test runs
-// itself again as the grove to kill, with the action and the checkout as extra
-// arguments.
+// must be able to finish. The test runs itself again as the grove to kill, with the
+// action and the checkout as extra arguments.
 func TestGitFinishesWithoutGrove(t *testing.T) {
 	if args := flag.Args(); len(args) == 2 {
 		t.Setenv("GIT_ALLOW_PROTOCOL", "file")
@@ -207,6 +207,7 @@ func TestGitFinishesWithoutGrove(t *testing.T) {
 	skipWithoutDirLocks(t, path)
 	files := t.TempDir()
 	started, finish := filepath.Join(files, "started"), filepath.Join(files, "finish")
+	pulled := filepath.Join(files, "pulled")
 	remote, hooks := filepath.Join(files, "remote.git"), filepath.Join(files, "hooks")
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	git := func(args ...string) {
@@ -214,6 +215,14 @@ func TestGitFinishesWithoutGrove(t *testing.T) {
 		if out, err := exec.Command("git", append([]string{"-C", path}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+	}
+	localHead := func() string {
+		t.Helper()
+		out, err := exec.Command("git", "-C", path, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
 	}
 	write := func(name, content string, mode os.FileMode) {
 		t.Helper()
@@ -248,10 +257,13 @@ func TestGitFinishesWithoutGrove(t *testing.T) {
 	git("config", "core.hooksPath", hooks)
 	git("config", "filter.slow.smudge", "'"+filepath.Join(hooks, "smudge")+"' && cat")
 	write(filepath.Join(path, ".git", "info", "attributes"), "new.txt filter=slow\n", 0o644)
-	git("config", "merge.autoStash", "true")
+	write(filepath.Join(hooks, "post-merge"), "#!/bin/sh\n: > '"+pulled+"'\n", 0o755)
 	write(notes, "local change\n", 0o644)
 
 	for _, action := range []string{"pull", "push", "branch switch"} {
+		if action == "push" {
+			git("commit", "-q", "--allow-empty", "-m", "third")
+		}
 		grove := exec.Command(os.Args[0], "-test.run=^TestGitFinishesWithoutGrove$", action, path)
 		if err := grove.Start(); err != nil {
 			t.Fatal(err)
@@ -261,7 +273,7 @@ func TestGitFinishesWithoutGrove(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = grove.Wait() // reports the kill
-		if again, busy := lockDir(path); !busy {
+		if again, err := lockDir(path); !errors.Is(err, errDirLocked) {
 			unlockDir(again)
 			t.Errorf("%s: the checkout is free while git still runs", action)
 		}
@@ -279,10 +291,36 @@ func TestGitFinishesWithoutGrove(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(path, "new.txt")); (err == nil) != (action != "branch switch") {
 			t.Errorf("git did not finish the %s: new.txt: %v", action, err)
 		}
+		if _, err := os.Stat(pulled); err != nil {
+			t.Errorf("git did not finish the pull: %v", err)
+		}
+		if action == "push" {
+			git("--git-dir", remote, "merge-base", "--is-ancestor", localHead(), "main")
+		}
 		for _, file := range []string{started, finish} {
 			if err := os.Remove(file); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+}
+
+func TestCheckoutThatCannotBeLockedIsRefused(t *testing.T) {
+	m := lockTestModel(t)
+	path := m.repos[0].Path
+	skipWithoutDirLocks(t, path)
+	if err := os.Chmod(path, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	if dir, err := os.Open(path); err == nil {
+		_ = dir.Close()
+		t.Skip("this user can read every directory")
+	}
+	for _, key := range []string{"p", "P"} {
+		got, cmd := pressOn(m, tabDashboard, path, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if cmd != nil || len(got.locks) != 0 || !strings.Contains(got.statusMsg, "cannot be locked") {
+			t.Errorf("%s: started = %t, status = %q", key, cmd != nil, got.statusMsg)
 		}
 	}
 }
@@ -299,9 +337,9 @@ func TestUnlockDirFreesInheritedLock(t *testing.T) {
 	}
 	defer func() { _ = daemon.Process.Kill(); _ = daemon.Wait() }()
 	unlockDir(dir)
-	again, busy := lockDir(path)
-	if busy {
-		t.Fatal("the directory is still locked")
+	again, err := lockDir(path)
+	if err != nil {
+		t.Fatalf("the directory is still locked: %v", err)
 	}
 	unlockDir(again)
 }

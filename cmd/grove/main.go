@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -147,36 +148,9 @@ Config: ` + config.ConfigPath() + "\n")
 		}
 	}
 
-	// Resolve all profile paths to absolute and validate.
-	// Invalid paths are warned about and skipped rather than being fatal,
-	// so that a config used across machines (with different path layouts)
-	// doesn't prevent the app from starting.
-	for pi := range cfg.Profiles {
-		p := &cfg.Profiles[pi]
-		if len(p.BasePaths) == 0 {
-			abs, _ := filepath.Abs(".")
-			p.BasePaths = []string{abs}
-		}
-		valid := p.BasePaths[:0]
-		for _, path := range p.BasePaths {
-			abs, err := filepath.Abs(path)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: skipping path %q: %v\n", path, err)
-				continue
-			}
-			info, err := os.Stat(abs)
-			if err != nil || !info.IsDir() {
-				fmt.Fprintf(os.Stderr, "Warning: skipping %q (not a valid directory)\n", abs)
-				continue
-			}
-			valid = append(valid, abs)
-		}
-		if len(valid) == 0 {
-			abs, _ := filepath.Abs(".")
-			fmt.Fprintf(os.Stderr, "Warning: profile %q has no valid paths, falling back to %s\n", p.Name, abs)
-			valid = []string{abs}
-		}
-		p.BasePaths = valid
+	pathWarnings := resolveBasePaths(cfg.Profiles)
+	for _, warning := range pathWarnings {
+		log.Print(warning) // the dashboard shows only the first few warnings
 	}
 
 	var initStatus string
@@ -195,7 +169,8 @@ Config: ` + config.ConfigPath() + "\n")
 
 	cacheDir := config.CacheDir()
 	cacheKey := cfg.CacheKey()
-	depWarnings := append(cfgWarnings, app.DependencyWarnings(cfg)...)
+	depWarnings := append(cfgWarnings, pathWarnings...)
+	depWarnings = append(depWarnings, app.DependencyWarnings(cfg)...)
 	if len(depWarnings) > 0 && bootstrapMsg == "" {
 		initStatus = fmt.Sprintf("%d startup warning(s)", len(depWarnings))
 	}
@@ -291,4 +266,37 @@ Config: ` + config.ConfigPath() + "\n")
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// resolveBasePaths makes the base paths of each profile absolute and drops the
+// ones that are not directories, so a config shared between machines still
+// starts. A profile that lists no paths at all scans the working directory. One
+// whose paths are missing scans nothing: its forge must not be asked about the
+// unrelated repos that happen to be in the working directory.
+func resolveBasePaths(profiles []config.Profile) []string {
+	var warnings []string
+	for i := range profiles {
+		p := &profiles[i]
+		if len(p.BasePaths) == 0 && len(p.RepoPaths) == 0 {
+			p.BasePaths = []string{"."}
+		}
+		var valid, skipped []string
+		for _, path := range p.BasePaths {
+			abs, err := filepath.Abs(path)
+			if path == "" || err != nil {
+				skipped = append(skipped, fmt.Sprintf("%q", path))
+				continue
+			}
+			if info, err := os.Stat(abs); err != nil || !info.IsDir() {
+				skipped = append(skipped, abs)
+				continue
+			}
+			valid = append(valid, abs)
+		}
+		if len(skipped) > 0 {
+			warnings = append(warnings, fmt.Sprintf("profile %s: skipped base paths that are not directories: %s", p.Name, strings.Join(skipped, ", ")))
+		}
+		p.BasePaths = valid
+	}
+	return warnings
 }

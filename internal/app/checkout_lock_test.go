@@ -35,10 +35,12 @@ func lockTestModel(t *testing.T) Model {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	// Only looked up here: the tests never run the command that starts it.
+	// Only looked up here: the tests never run the commands that start them.
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "lazygit"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"lazygit", "diffnav"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
@@ -363,7 +365,7 @@ func waitFor(t *testing.T, what string, done func() bool) {
 	}
 }
 
-// Lazygit would open the repo around a checkout that has lost its own.
+// Lazygit and diffnav would open the repo around a checkout that has lost its own.
 func TestLazygitNeedsAUsableCheckout(t *testing.T) {
 	m := lockTestModel(t)
 	path := m.repos[0].Path
@@ -373,15 +375,89 @@ func TestLazygitNeedsAUsableCheckout(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(path, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	cmd := m.openLazygit(path)
-	if cmd == nil {
-		t.Fatalf("no command, status %q", m.statusMsg)
+	diffnav, isWarning := launchDiffnav(path, "HEAD")().(warningMsg)
+	if !isWarning || !strings.Contains(string(diffnav), "not a usable checkout") {
+		t.Errorf("diffnav = %q, want the error of git", diffnav)
 	}
-	msg, ok := cmd().(checkoutDoneMsg)
-	if !ok {
-		t.Fatal("lazygit was started")
+	for name, open := range map[string]func() tea.Cmd{
+		"lazygit":           func() tea.Cmd { return m.openLazygit(path) },
+		"lazygit on branch": func() tea.Cmd { return m.openLazygitOnBranch(path, "main") },
+	} {
+		cmd := open()
+		if cmd == nil {
+			t.Fatalf("%s: no command, status %q", name, m.statusMsg)
+		}
+		msg, ok := cmd().(checkoutDoneMsg)
+		if !ok {
+			t.Fatalf("%s was started", name)
+		}
+		if text := fmt.Sprint(msg.result); !strings.Contains(text, "cannot open lazygit") || !strings.Contains(text, "not a usable checkout") {
+			t.Errorf("%s: result = %q, want the error of git", name, text)
+		}
+		next, _ := m.Update(msg) // releases the checkout
+		m = next.(Model)
 	}
-	if text := fmt.Sprint(msg.result); !strings.Contains(text, "not a git repository") {
-		t.Errorf("result = %q, want the error of git", text)
+}
+
+// The path can lead to another checkout by the time a command runs. The command must
+// stay with the checkout it has locked, or fail.
+func TestLockedCommandKeepsItsCheckout(t *testing.T) {
+	rename := func(t *testing.T, from, to string) {
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tt := range map[string]struct {
+		change func(t *testing.T, path, link, other string)
+		want   string
+	}{
+		"no change": {func(*testing.T, string, string, string) {}, "Pushed"},
+		"symlink switched": {func(t *testing.T, _, link, other string) {
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, link); err != nil {
+				t.Fatal(err)
+			}
+		}, "Pushed"},
+		"directory replaced": {func(t *testing.T, path, _, other string) {
+			rename(t, path, path+".old")
+			rename(t, other, path)
+		}, "was replaced"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+			m := lockTestModel(t)
+			path, link := m.repos[0].Path, m.repos[1].Path
+			dir := filepath.Dir(path)
+			other := filepath.Join(dir, "other")
+			own, foreign := filepath.Join(dir, "own.git"), filepath.Join(dir, "foreign.git")
+			for _, args := range [][]string{
+				{"clone", "-q", path, other},
+				{"init", "-q", "--bare", own},
+				{"init", "-q", "--bare", foreign},
+				{"-C", path, "remote", "add", "origin", own},
+				{"-C", path, "config", "push.default", "current"},
+				{"-C", other, "remote", "set-url", "origin", foreign},
+				{"-C", other, "config", "push.default", "current"},
+			} {
+				if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+
+			m, push := pressOn(m, tabDashboard, link, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("P")})
+			if push == nil {
+				t.Fatalf("no push, status %q", m.statusMsg)
+			}
+			tt.change(t, path, link, other)
+			result, ok := push().(checkoutDoneMsg)
+			if text := fmt.Sprint(result.result); !ok || !strings.Contains(text, tt.want) {
+				t.Errorf("result = %q, want %q", text, tt.want)
+			}
+			if out, err := exec.Command("git", "-C", foreign, "branch", "--list").CombinedOutput(); err != nil || len(out) != 0 {
+				t.Errorf("the other checkout was pushed: %s %v", out, err)
+			}
+		})
 	}
 }

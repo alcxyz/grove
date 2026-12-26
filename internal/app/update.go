@@ -1217,7 +1217,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.loading = true
 			m.statusMsg = fmt.Sprintf("Pulling %s...", name)
 			return m, func() tea.Msg {
-				if err := gitpkg.Pull(path, lock.dir); err != nil {
+				if err := gitpkg.Pull(lock.path, lock.dir); err != nil {
 					return lock.done(warningMsg(fmt.Sprintf("Pull %s failed: %v", name, err)))
 				}
 				return lock.done(statusMsg(fmt.Sprintf("Pulled %s", name)))
@@ -1235,7 +1235,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.loading = true
 			m.statusMsg = fmt.Sprintf("Pushing %s...", name)
 			return m, func() tea.Msg {
-				if err := gitpkg.Push(path, lock.dir); err != nil {
+				if err := gitpkg.Push(lock.path, lock.dir); err != nil {
 					return lock.done(warningMsg(fmt.Sprintf("Push %s failed: %v", name, err)))
 				}
 				return lock.done(statusMsg(fmt.Sprintf("Pushed %s", name)))

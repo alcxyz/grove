@@ -554,96 +554,150 @@ func testPullDoesNotStash(t *testing.T, setting string) {
 }
 
 // A checkout inside another repo that loses its .git must not hand its commands to
-// the repo around it.
+// the repo around it, whatever the path looks like.
 func TestCommandsStayInTheirCheckout(t *testing.T) {
-	root := t.TempDir()
-	remote := filepath.Join(root, "remote.git")
-	outer := filepath.Join(root, "outer")
-	inner := filepath.Join(outer, "inner")
-	link := filepath.Join(root, "link")
-	gitCmd(t, root, "init", "-q", "--bare", remote)
-	gitCmd(t, root, "init", "-q", "-b", "main", outer)
-	gitCmd(t, outer, "config", "user.email", "grove@example.test")
-	gitCmd(t, outer, "config", "user.name", "Grove Test")
-	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "initial")
-	gitCmd(t, outer, "branch", "feature")
-	gitCmd(t, outer, "remote", "add", "origin", remote)
-	gitCmd(t, outer, "push", "-q", "-u", "origin", "main")
-	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "not pushed")
-	pushed := gitCmd(t, remote, "rev-parse", "main")
-	gitCmd(t, root, "init", "-q", "-b", "main", inner)
-	if err := os.Symlink(inner, link); err != nil {
-		t.Fatal(err)
+	dirs := []string{"outer", "team" + string(os.PathListSeparator) + "archive"}
+	if runtime.GOOS != "windows" {
+		dirs = append(dirs, "line\nbreak")
 	}
-
-	for _, path := range []string{inner, link} {
-		if err := CheckRepo(path); err != nil {
-			t.Errorf("CheckRepo(%s) = %v for a checkout", path, err)
-		}
-	}
-	if err := os.RemoveAll(filepath.Join(inner, ".git")); err != nil {
-		t.Fatal(err)
-	}
-	// An empty .git still passes the scan for checkouts.
-	if err := os.Mkdir(filepath.Join(inner, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{inner, link} {
-		for name, err := range map[string]error{
-			"check":    CheckRepo(path),
-			"push":     Push(path, nil),
-			"pull":     Pull(path, nil),
-			"checkout": Checkout(path, "feature", nil),
-			"fetch":    Fetch(path),
-		} {
-			if err == nil || !strings.Contains(err.Error(), "not a git repository") {
-				t.Errorf("%s in %s: error = %v, want no repository", name, path, err)
+	for _, dir := range dirs {
+		t.Run(dir, func(t *testing.T) {
+			root := t.TempDir()
+			remote := filepath.Join(root, "remote.git")
+			outer := filepath.Join(root, dir)
+			inner := filepath.Join(outer, "inner")
+			link := filepath.Join(root, "link")
+			gitCmd(t, root, "init", "-q", "--bare", remote)
+			gitCmd(t, root, "init", "-q", "-b", "main", outer)
+			gitCmd(t, outer, "config", "user.email", "grove@example.test")
+			gitCmd(t, outer, "config", "user.name", "Grove Test")
+			gitCmd(t, outer, "remote", "add", "origin", remote)
+			gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "initial")
+			gitCmd(t, outer, "branch", "feature")
+			gitCmd(t, outer, "branch", "other")
+			gitCmd(t, outer, "push", "-q", "-u", "origin", "main")
+			gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "not pushed")
+			pushed := gitCmd(t, remote, "rev-parse", "main")
+			gitCmd(t, outer, "worktree", "add", "-q", inner, "feature")
+			if err := os.Symlink(inner, link); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if got := gitCmd(t, remote, "rev-parse", "main"); got != pushed {
-		t.Error("the push sent the commits of the outer repo")
-	}
-	if got := gitCmd(t, outer, "branch", "--show-current"); got != "main" {
-		t.Errorf("outer repo is on %s, want main", got)
+			for path, branch := range map[string]string{outer: "main", inner: "feature", link: "feature"} {
+				if r, err := GetRepoStatus(path); err != nil || r.Branch != branch {
+					t.Errorf("status of %q = branch %q, %v, want %s", path, r.Branch, err, branch)
+				}
+			}
+			if err := Checkout(link, "other", nil); err != nil {
+				t.Errorf("checkout in a usable checkout: %v", err)
+			}
+
+			dotGit := filepath.Join(inner, ".git")
+			for _, state := range []string{"missing", "empty"} {
+				if err := os.RemoveAll(dotGit); err != nil {
+					t.Fatal(err)
+				}
+				if state == "empty" {
+					if err := os.Mkdir(dotGit, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, path := range []string{inner, link} {
+					_, statusErr := GetRepoStatus(path)
+					_, commitsErr := RecentCommits(path, 1)
+					for name, err := range map[string]error{
+						"check":    CheckRepo(path),
+						"status":   statusErr,
+						"commits":  commitsErr,
+						"push":     Push(path, nil),
+						"pull":     Pull(path, nil),
+						"checkout": Checkout(path, "feature", nil),
+						"fetch":    Fetch(path),
+					} {
+						if err == nil || !strings.Contains(err.Error(), "not a usable checkout") {
+							t.Errorf("%s in %q with %s .git: error = %v, want a refusal", name, path, state, err)
+						}
+					}
+				}
+			}
+			if got := gitCmd(t, remote, "rev-parse", "main"); got != pushed {
+				t.Error("the push sent the commits of the outer repo")
+			}
+			if got := gitCmd(t, outer, "branch", "--show-current"); got != "main" {
+				t.Errorf("outer repo is on %s, want main", got)
+			}
+		})
 	}
 }
 
-// Git reads the search limit as a list, so a parent directory with the separator in
-// its name would leave the search open.
-func TestCommandsRefuseParentsWithAListSeparator(t *testing.T) {
-	root := t.TempDir()
-	remote := filepath.Join(root, "remote.git")
-	outer := filepath.Join(root, "team"+string(os.PathListSeparator)+"archive")
-	inner := filepath.Join(outer, "inner")
-	link := filepath.Join(root, "link")
-	gitCmd(t, root, "init", "-q", "--bare", remote)
-	gitCmd(t, root, "init", "-q", "-b", "main", outer)
-	gitCmd(t, outer, "config", "user.email", "grove@example.test")
-	gitCmd(t, outer, "config", "user.name", "Grove Test")
-	gitCmd(t, outer, "remote", "add", "origin", remote)
-	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "initial")
-	gitCmd(t, outer, "push", "-q", "-u", "origin", "main")
-	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "not pushed")
-	pushed := gitCmd(t, remote, "rev-parse", "main")
-	if err := os.Mkdir(inner, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(inner, link); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{inner, link} {
-		for name, err := range map[string]error{"check": CheckRepo(path), "push": Push(path, nil)} {
-			if err == nil || !strings.Contains(err.Error(), "is not supported") {
-				t.Errorf("%s in %s: error = %v, want a refusal", name, path, err)
+// The .git can disappear after the check. The command must not search for another
+// repo then.
+func TestCommandIsBoundToItsRepo(t *testing.T) {
+	for _, dir := range []string{"outer", "team" + string(os.PathListSeparator) + "archive"} {
+		for _, worktree := range []bool{false, true} {
+			outer := filepath.Join(t.TempDir(), dir)
+			inner := filepath.Join(outer, "inner")
+			gitCmd(t, "", "init", "-q", outer)
+			if worktree {
+				gitCmd(t, outer, "-c", "user.name=Grove Test", "-c", "user.email=grove@example.test", "commit", "-q", "--allow-empty", "-m", "initial")
+				gitCmd(t, outer, "worktree", "add", "-q", inner)
+			} else {
+				gitCmd(t, "", "init", "-q", inner)
+			}
+			cmd := newCommand(t.Context(), inner, "git", "rev-parse", "--absolute-git-dir")
+			if err := os.RemoveAll(filepath.Join(inner, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			out, err := cmd.Output()
+			if err == nil && sameFile(strings.TrimSpace(string(out)), filepath.Join(outer, ".git")) {
+				t.Errorf("%s, worktree %v: git used the outer repo", dir, worktree)
 			}
 		}
 	}
-	if got := gitCmd(t, remote, "rev-parse", "main"); got != pushed {
-		t.Error("the push sent the commits of the outer repo")
+}
+
+// A symlink in the path can be switched after the check, as deployments do.
+func TestCommandStaysInTheCheckedDirectory(t *testing.T) {
+	root := t.TempDir()
+	app := filepath.Join(root, "v1", "app")
+	gitCmd(t, "", "init", "-q", app)
+	gitCmd(t, "", "init", "-q", filepath.Join(root, "v2"))
+	if err := os.Mkdir(filepath.Join(root, "v2", "app"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// The name of the checkout itself is not part of the limit.
-	if err := CheckRepo(outer); err != nil {
-		t.Errorf("CheckRepo(%s) = %v for a checkout", outer, err)
+	current := filepath.Join(root, "current")
+	if err := os.Symlink("v1", current); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newCommand(t.Context(), filepath.Join(current, "app"), "git", "rev-parse", "--absolute-git-dir")
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("v2", current); err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.Output()
+	if err != nil || !sameFile(strings.TrimSpace(string(out)), filepath.Join(app, ".git")) {
+		t.Errorf("git used %q, %v, want the repo of v1", out, err)
+	}
+}
+
+// A hook that works in another repo would use the wrong one if it inherited GIT_DIR.
+func TestHooksOfAnOrdinaryCheckoutGetNoGitDir(t *testing.T) {
+	path := t.TempDir()
+	gitCmd(t, path, "init", "-q")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{path, link} {
+		cmd := newCommand(t.Context(), dir, "git", "status")
+		if cmd.Err != nil {
+			t.Fatal(cmd.Err)
+		}
+		for _, v := range cmd.Env {
+			if strings.HasPrefix(v, "GIT_DIR=") {
+				t.Errorf("%s: the command has %s", dir, v)
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ package app
 
 import "os"
 
-func lockDir(string) (*os.File, error) { return nil, nil }
+// lockDir only opens the directory at path, which does not keep other processes out.
+func lockDir(path string) (*os.File, error) { return os.Open(path) }
 
-func unlockDir(*os.File) {}
+func unlockDir(dir *os.File) { _ = dir.Close() }

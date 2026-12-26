@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -68,10 +69,11 @@ func runCommand(timeout time.Duration, dir, input, name string, args ...string) 
 }
 
 // runChange runs a git command that changes the checkout at path or depends on its
-// branch. Such a command must finish even if grove ends before it, so it has no
-// pipe to grove: git would die writing to it after grove ended. It also inherits lock, the locked directory of the
-// checkout, unless that is nil, so the checkout stays locked until it ends.
-func runChange(lock *os.File, path string, args ...string) error {
+// branch. Such a command must finish even if grove ends before it, so it has no pipe
+// to grove: git would die writing to it after grove ended. dir is the open directory
+// of the checkout, or nil. The command fails if path leads to another directory by
+// now. It also inherits dir, so that a lock on it lasts until the command ends.
+func runChange(dir *os.File, path string, args ...string) error {
 	stderr, err := os.CreateTemp("", "grove-git-")
 	if err != nil {
 		return err
@@ -87,8 +89,14 @@ func runChange(lock *os.File, path string, args ...string) error {
 	defer cancel()
 	cmd := newCommand(ctx, path, "git", args...)
 	cmd.Stderr = stderr
-	if lock != nil {
-		cmd.ExtraFiles = []*os.File{lock}
+	if dir != nil {
+		if runtime.GOOS != "windows" { // which cannot pass on open files, nor lock them
+			cmd.ExtraFiles = []*os.File{dir}
+		}
+		// This is the last step before git starts, which then goes by the path itself.
+		if cmd.Err == nil && !isDir(dir, cmd.Dir) {
+			return fmt.Errorf("%s was replaced by another directory", path)
+		}
 	}
 	if err := cmd.Run(); err != nil {
 		text, _ := io.ReadAll(io.NewSectionReader(stderr, 0, 1<<20))
@@ -97,52 +105,110 @@ func runChange(lock *os.File, path string, args ...string) error {
 	return nil
 }
 
+// newCommand prepares a command without access to the terminal. If dir is given, it
+// is the root of a checkout, and the command runs there on the repo of that checkout.
 func newCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
 	// stderrSummary reads untranslated messages. LANGUAGE changes only those, not
 	// the character encoding.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LANGUAGE=C")
-	if dir != "" {
-		limit, err := searchLimit(dir)
-		if err != nil {
-			cmd.Err = err // returned instead of starting git
-		}
-		cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+limit)
-	}
 	detachFromTerminal(cmd)
 	// Stop waiting on output pipes shortly after cancellation even if a
 	// helper process survived the kill.
 	cmd.WaitDelay = 5 * time.Second
+	if dir != "" {
+		if err := UseRepo(cmd, dir); err != nil {
+			cmd.Err = err // returned instead of starting the command
+		}
+	}
 	return cmd
 }
 
-// searchLimit returns a value of GIT_CEILING_DIRECTORIES that keeps git from looking
-// for a repo above dir, the root of a checkout. If the .git there is gone, git would
-// otherwise work on the repo around it. The variable holds a list, so a parent
-// directory with the list separator in its path cannot be named and is an error.
-func searchLimit(dir string) (string, error) {
-	if root, err := filepath.Abs(dir); err == nil {
-		dir = root
+// UseRepo makes cmd run in dir, the root of a checkout, on the repo of that checkout.
+// Left to search, git would use the repo around dir if the .git there is gone, even if
+// that happens after this check.
+func UseRepo(cmd *exec.Cmd, dir string) error {
+	root, gitDir, err := findRepo(dir)
+	if err != nil {
+		return err
 	}
-	// Git compares the limit with the resolved path of its working directory.
-	if root, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = root
+	cmd.Dir = root
+	env := cmd.Environ()
+	// The usual .git directory: keep git from searching above the checkout. The limit
+	// is compared as text, so it is taken from the answer of git. It is a list, so it
+	// cannot name a path that holds a list separator.
+	checkout := filepath.Dir(gitDir)
+	parent := filepath.Dir(checkout)
+	if filepath.Base(gitDir) == ".git" && sameFile(checkout, root) && !strings.ContainsRune(parent, os.PathListSeparator) {
+		limits := parent
+		if inherited := os.Getenv("GIT_CEILING_DIRECTORIES"); inherited != "" {
+			limits += string(os.PathListSeparator) + inherited
+		}
+		cmd.Env = append(env, "GIT_CEILING_DIRECTORIES="+limits)
+		return nil
 	}
-	limits := filepath.Dir(dir)
-	if strings.ContainsRune(limits, os.PathListSeparator) {
-		return "", fmt.Errorf("a path with %q in a parent directory is not supported: %s", os.PathListSeparator, dir)
-	}
-	if inherited := os.Getenv("GIT_CEILING_DIRECTORIES"); inherited != "" {
-		limits += string(os.PathListSeparator) + inherited
-	}
-	return limits, nil
+	// Otherwise name the repo. Hooks inherit this and would use it in other repos too,
+	// but in a linked worktree or a submodule git sets it for them anyway.
+	cmd.Env = append(env, "GIT_DIR="+gitDir)
+	return nil
 }
 
-// CheckRepo reports why path is not the root of a usable checkout.
-func CheckRepo(path string) error {
-	_, err := run(path, "rev-parse", "--git-dir")
+// CheckRepo returns an error if dir is not the root of a usable checkout.
+func CheckRepo(dir string) error {
+	_, _, err := findRepo(dir)
 	return err
+}
+
+// findRepo returns the path of dir and of the repo that its .git is or names. Both are
+// absolute, and the first has no symlinks that could later lead elsewhere.
+func findRepo(dir string) (root, gitDir string, err error) {
+	if root, err = filepath.Abs(dir); err != nil {
+		return "", "", err
+	}
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return "", "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), localTimeout)
+	defer cancel()
+	// The first answer is the repo that git finds from dir, which includes its check
+	// of the owner. The second is the one of .git, and an error if that is unusable.
+	// Its path is absolute because git first moves to the root of the repo it found.
+	args := []string{"rev-parse", "--absolute-git-dir", "--resolve-git-dir", filepath.Join(root, ".git")}
+	cmd := newCommand(ctx, "", "git", args...)
+	cmd.Dir = root
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", "", fmt.Errorf("not a usable checkout: %w", commandError(ctx, localTimeout, err, stderr.String(), "git", args))
+	}
+	// The answers are on a line each, but a path can hold line breaks too.
+	answers := strings.TrimSuffix(string(out), "\n")
+	for i, c := range answers {
+		if c == '\n' && sameFile(answers[:i], answers[i+1:]) {
+			return root, answers[:i], nil
+		}
+	}
+	return "", "", fmt.Errorf("not a usable checkout: git uses the repo around %s", root)
+}
+
+// isDir reports whether path still leads to the open directory dir.
+func isDir(dir *os.File, path string) bool {
+	info, err := dir.Stat()
+	if err != nil {
+		return false
+	}
+	pathInfo, err := os.Stat(path)
+	return err == nil && os.SameFile(info, pathInfo)
+}
+
+func sameFile(a, b string) bool {
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	infoB, err := os.Stat(b)
+	return err == nil && os.SameFile(infoA, infoB)
 }
 
 // commandError describes the failure of a command in one short line, because the

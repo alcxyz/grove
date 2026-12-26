@@ -592,10 +592,10 @@ func (m *Model) openLazygit(path string) tea.Cmd {
 		return nil
 	}
 	// Lazygit would open the repo around a checkout that has lost its own.
-	if err := gitpkg.CheckRepo(path); err != nil {
+	if err := gitpkg.CheckRepo(lock.path); err != nil {
 		return func() tea.Msg { return lock.done(warningMsg(fmt.Sprintf("cannot open lazygit: %v", err))) }
 	}
-	c := exec.Command("lazygit", "-p", path)
+	c := exec.Command("lazygit", "-p", lock.path)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
 		if err != nil {
 			return lock.done(statusMsg(fmt.Sprintf("lazygit exited: %v", err)))
@@ -722,25 +722,28 @@ func (m *Model) openLazygitOnBranch(repoPath, targetBranch string) tea.Cmd {
 	fail := func(format string, args ...any) tea.Cmd {
 		return func() tea.Msg { return lock.done(warningMsg(fmt.Sprintf(format, args...))) }
 	}
-	origBranch, err := gitpkg.CurrentBranch(repoPath)
+	if err := gitpkg.CheckRepo(lock.path); err != nil {
+		return fail("cannot open lazygit: %v", err)
+	}
+	origBranch, err := gitpkg.CurrentBranch(lock.path)
 	if err != nil {
 		return fail("could not get current branch: %v", err)
 	}
 	// A detached HEAD is restored by commit, since "HEAD" names no branch.
 	restoreRef, restoreLabel := origBranch, origBranch
 	if origBranch == "HEAD" {
-		commit, err := gitpkg.HeadCommit(repoPath)
+		commit, err := gitpkg.HeadCommit(lock.path)
 		if err != nil {
 			return fail("could not get current commit: %v", err)
 		}
 		restoreRef, restoreLabel = commit, "detached "+commit[:min(12, len(commit))]
 	}
 	if origBranch != targetBranch {
-		if err := gitpkg.Checkout(repoPath, targetBranch, lock.dir); err != nil {
+		if err := gitpkg.Checkout(lock.path, targetBranch, lock.dir); err != nil {
 			return fail("checkout %s failed: %v", targetBranch, err)
 		}
 	}
-	c := exec.Command("lazygit", "-p", repoPath)
+	c := exec.Command("lazygit", "-p", lock.path)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
 		if origBranch == targetBranch {
 			if err != nil {
@@ -748,10 +751,10 @@ func (m *Model) openLazygitOnBranch(repoPath, targetBranch string) tea.Cmd {
 			}
 			return lock.done(statusMsg("back in grove"))
 		}
-		if cur, curErr := gitpkg.CurrentBranch(repoPath); curErr == nil && cur != targetBranch {
+		if cur, curErr := gitpkg.CurrentBranch(lock.path); curErr == nil && cur != targetBranch {
 			return lock.done(statusMsg(fmt.Sprintf("back in grove (left on %s)", cur)))
 		}
-		if restoreErr := gitpkg.Checkout(repoPath, restoreRef, lock.dir); restoreErr != nil {
+		if restoreErr := gitpkg.Checkout(lock.path, restoreRef, lock.dir); restoreErr != nil {
 			return lock.done(warningMsg(fmt.Sprintf("restore %s failed, still on %s: %v", restoreLabel, targetBranch, restoreErr)))
 		}
 		if err != nil {
@@ -835,7 +838,9 @@ func launchDiffnav(repoPath, hash string) tea.Cmd {
 	// parameter so the shell never interprets it.
 	// Run from the repo so diffnav resolves repo-relative paths correctly.
 	c := exec.Command("sh", "-c", `git show "$1" | diffnav`, "sh", hash)
-	c.Dir = repoPath
+	if err := gitpkg.UseRepo(c, repoPath); err != nil {
+		return func() tea.Msg { return warningMsg(fmt.Sprintf("cannot open diffnav: %v", err)) }
+	}
 	return tea.ExecProcess(c, func(err error) tea.Msg {
 		if err != nil {
 			return statusMsg(fmt.Sprintf("diffnav exited: %v", err))

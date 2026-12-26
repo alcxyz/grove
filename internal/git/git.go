@@ -104,7 +104,11 @@ func newCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd
 	// the character encoding.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LANGUAGE=C")
 	if dir != "" {
-		cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+searchLimit(dir))
+		limit, err := searchLimit(dir)
+		if err != nil {
+			cmd.Err = err // returned instead of starting git
+		}
+		cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+limit)
 	}
 	detachFromTerminal(cmd)
 	// Stop waiting on output pipes shortly after cancellation even if a
@@ -115,9 +119,9 @@ func newCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd
 
 // searchLimit returns a value of GIT_CEILING_DIRECTORIES that keeps git from looking
 // for a repo above dir, the root of a checkout. If the .git there is gone, git would
-// otherwise work on the repo around it. A parent directory with a list separator in
-// its path cannot be named in this variable, so it has no such limit.
-func searchLimit(dir string) string {
+// otherwise work on the repo around it. The variable holds a list, so a parent
+// directory with the list separator in its path cannot be named and is an error.
+func searchLimit(dir string) (string, error) {
 	if root, err := filepath.Abs(dir); err == nil {
 		dir = root
 	}
@@ -126,10 +130,13 @@ func searchLimit(dir string) string {
 		dir = root
 	}
 	limits := filepath.Dir(dir)
+	if strings.ContainsRune(limits, os.PathListSeparator) {
+		return "", fmt.Errorf("a path with %q in a parent directory is not supported: %s", os.PathListSeparator, dir)
+	}
 	if inherited := os.Getenv("GIT_CEILING_DIRECTORIES"); inherited != "" {
 		limits += string(os.PathListSeparator) + inherited
 	}
-	return limits
+	return limits, nil
 }
 
 // CheckRepo reports why path is not the root of a usable checkout.

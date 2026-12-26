@@ -608,3 +608,42 @@ func TestCommandsStayInTheirCheckout(t *testing.T) {
 		t.Errorf("outer repo is on %s, want main", got)
 	}
 }
+
+// Git reads the search limit as a list, so a parent directory with the separator in
+// its name would leave the search open.
+func TestCommandsRefuseParentsWithAListSeparator(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	outer := filepath.Join(root, "team"+string(os.PathListSeparator)+"archive")
+	inner := filepath.Join(outer, "inner")
+	link := filepath.Join(root, "link")
+	gitCmd(t, root, "init", "-q", "--bare", remote)
+	gitCmd(t, root, "init", "-q", "-b", "main", outer)
+	gitCmd(t, outer, "config", "user.email", "grove@example.test")
+	gitCmd(t, outer, "config", "user.name", "Grove Test")
+	gitCmd(t, outer, "remote", "add", "origin", remote)
+	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "initial")
+	gitCmd(t, outer, "push", "-q", "-u", "origin", "main")
+	gitCmd(t, outer, "commit", "-q", "--allow-empty", "-m", "not pushed")
+	pushed := gitCmd(t, remote, "rev-parse", "main")
+	if err := os.Mkdir(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inner, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{inner, link} {
+		for name, err := range map[string]error{"check": CheckRepo(path), "push": Push(path, nil)} {
+			if err == nil || !strings.Contains(err.Error(), "is not supported") {
+				t.Errorf("%s in %s: error = %v, want a refusal", name, path, err)
+			}
+		}
+	}
+	if got := gitCmd(t, remote, "rev-parse", "main"); got != pushed {
+		t.Error("the push sent the commits of the outer repo")
+	}
+	// The name of the checkout itself is not part of the limit.
+	if err := CheckRepo(outer); err != nil {
+		t.Errorf("CheckRepo(%s) = %v for a checkout", outer, err)
+	}
+}
